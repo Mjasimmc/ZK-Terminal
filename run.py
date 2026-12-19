@@ -70,6 +70,9 @@ def main() -> int:
     if args.check:
         return check(settings)
 
+    import errno
+    import logging
+    import socket
     import uvicorn
     from uvicorn.main import STARTUP_FAILURE
     from app.bootstrap import create_app
@@ -77,13 +80,39 @@ def main() -> int:
     configure_logging(settings)
     print(f"Eezee dashboard {settings.origin}", flush=True)
     app = create_app(settings=settings)
+    uvicorn_log = logging.getLogger("uvicorn.error")
+
+    sockets: list[socket.socket] | None = None
+    if settings.lan_ip and settings.lan_ip != HOST:
+        bound: list[socket.socket] = []
+        for bind_host in (HOST, settings.lan_ip):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.bind((bind_host, settings.server_port))
+                sock.set_inheritable(True)
+                bound.append(sock)
+            except OSError as exc:
+                sock.close()
+                if bind_host == HOST or exc.errno in {errno.EADDRINUSE, 10048}:
+                    for existing in bound:
+                        existing.close()
+                    uvicorn_log.error(exc)
+                    return STARTUP_FAILURE
+                uvicorn_log.warning("LAN address %s unavailable (%s); serving on %s only", bind_host, exc, HOST)
+        sockets = bound
+        for sock in sockets:
+            host_addr, port_num = sock.getsockname()[:2]
+            if host_addr != HOST:
+                print(f"Eezee LAN dashboard http://{host_addr}:{port_num}", flush=True)
+            uvicorn_log.info("Uvicorn running on http://%s:%d (Press CTRL+C to quit)", host_addr, port_num)
 
     class _ManagedServer(uvicorn.Server):
         """Notify streaming endpoints before Uvicorn waits for active tasks to drain."""
 
-        async def shutdown(self, sockets=None) -> None:
+        async def shutdown(self, shutdown_sockets=None) -> None:
             app.state.shutdown_event.set()
-            await super().shutdown(sockets=sockets)
+            await super().shutdown(sockets=shutdown_sockets)
 
     uvicorn_config = uvicorn.Config(
         app,
@@ -98,9 +127,13 @@ def main() -> int:
     )
     server = _ManagedServer(uvicorn_config)
     try:
-        server.run()
+        server.run(sockets=sockets)
     except KeyboardInterrupt:
         pass
+    finally:
+        if sockets and not server.started:
+            for sock in sockets:
+                sock.close()
     return 0 if server.started else STARTUP_FAILURE
 
 

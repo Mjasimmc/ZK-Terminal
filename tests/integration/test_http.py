@@ -55,10 +55,11 @@ class ReadOnlyApiTests(IsolatedAsyncioTestCase):
 
 
 class ConsoleMiddlewareAndSseShutdownTests(IsolatedAsyncioTestCase):
-    def _build_console_app(self, *, stream_seconds: float = 5.0):
+    def _build_console_app(self, *, stream_seconds: float = 5.0, allowed_hosts: frozenset[str] | None = None):
         monitor = SimpleNamespace(
             revision=1,
             stop=Event(),
+            backup_requested=Event(),
             healthy=True,
             storage="Ready",
             devices=lambda: {},
@@ -80,7 +81,8 @@ class ConsoleMiddlewareAndSseShutdownTests(IsolatedAsyncioTestCase):
         cfg = Settings(stream_seconds=stream_seconds, slow_ms=1000)
         app = FastAPI(lifespan=lifespan)
         app.state.shutdown_event = asyncio.Event()
-        app.add_middleware(_LocalOnlyMiddleware, slow_ms=cfg.slow_ms)
+        kwargs = {"allowed_hosts": allowed_hosts} if allowed_hosts is not None else {}
+        app.add_middleware(_LocalOnlyMiddleware, slow_ms=cfg.slow_ms, **kwargs)
         install_console(app, cfg)
 
         @app.get("/api/boom")
@@ -119,6 +121,26 @@ class ConsoleMiddlewareAndSseShutdownTests(IsolatedAsyncioTestCase):
         self.assertEqual(boom_res.status_code, 500)
         self.assertEqual(boom_res.json(), {"detail": "Local operation failed. Check application logs."})
         self.assertNotIn("sensitive", boom_res.text)
+
+    async def test_local_only_middleware_allows_configured_lan_ip(self):
+        app, _, _ = self._build_console_app(
+            allowed_hosts=frozenset({"127.0.0.1", "localhost", "192.168.1.224"}),
+        )
+        await self.enterAsyncContext(app.router.lifespan_context(app))
+
+        lan_client = await self.enterAsyncContext(AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://192.168.1.224"
+        ))
+        self.assertEqual((await lan_client.get("/api/ready")).json(), {"ready": True})
+        self.assertEqual(
+            (await lan_client.post("/api/local/backup", headers={"x-eezee-local": "1"})).status_code,
+            200,
+        )
+
+        other_client = await self.enterAsyncContext(AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://192.168.1.50"
+        ))
+        self.assertEqual((await other_client.get("/api/ready")).status_code, 403)
 
     async def test_sse_stream_exits_immediately_on_uvicorn_shutdown(self):
         app, monitor, lifespan_closed = self._build_console_app(stream_seconds=5.0)

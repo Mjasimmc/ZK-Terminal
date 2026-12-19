@@ -1,5 +1,6 @@
 """Single configuration source. Neither network binds nor device access are configurable."""
 
+from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
@@ -46,6 +47,7 @@ class Settings(BaseModel):
     log_files: int = Field(default=5, ge=1, le=50)
     slow_ms: int = Field(default=1000, ge=100, le=60000)
     daily_backup: bool = True
+    lan_ip: str | None = None
 
     @model_validator(mode="after")
     def validate_local_target(self):
@@ -53,6 +55,13 @@ class Settings(BaseModel):
             ZoneInfo(self.timezone)
         except (ValueError, KeyError):
             raise ValueError("Unknown reporting timezone") from None
+        if self.lan_ip is not None:
+            try:
+                address = IPv4Address(self.lan_ip)
+            except ValueError:
+                raise ValueError("LAN IP must be a valid IPv4 address") from None
+            if not address.is_private or address.is_loopback or address.is_unspecified or address.is_multicast:
+                raise ValueError("LAN IP must be a private LAN IPv4 address")
         if self.server_port == self.mongo_port:
             raise ValueError("The API and MongoDB need different ports")
         reserved = os.path.isreserved(self.database) if hasattr(os.path, "isreserved") else Path(self.database).is_reserved()

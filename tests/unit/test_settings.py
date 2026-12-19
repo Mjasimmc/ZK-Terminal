@@ -22,6 +22,15 @@ class ConfigurationTests(TestCase):
         self.assertEqual(settings.recent_limit, 12)
         self.assertEqual(settings.database, Settings().database)
 
+    def test_valid_and_invalid_lan_ip(self):
+        self.path.write_text('{"lan_ip": "192.168.1.224"}', encoding="utf-8")
+        self.assertEqual(load_settings(self.path).lan_ip, "192.168.1.224")
+        for bad in ("127.0.0.1", "0.0.0.0", "8.8.8.8", "224.0.0.1", "not-an-ip"):
+            with self.subTest(lan_ip=bad):
+                self.path.write_text(f'{{"lan_ip": "{bad}"}}', encoding="utf-8")
+                with self.assertRaises(ConfigurationError):
+                    load_settings(self.path)
+
     def test_reject_invalid_settings(self):
         for raw in ('{', '[]', '{"unknown":1}', '{"server_port":0}', '{"server_port":"8020"}',
                     '{"database":"local"}', '{"database":"a/b"}', '{"timeout_ms":-1}',

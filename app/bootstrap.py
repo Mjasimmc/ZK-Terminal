@@ -39,9 +39,10 @@ def open_history(settings: Settings):
 class _LocalOnlyMiddleware:
     """Enforce localhost access, local-origin headers, error masking, and slow-request logging."""
 
-    def __init__(self, app, *, slow_ms: int) -> None:
+    def __init__(self, app, *, slow_ms: int, allowed_hosts: frozenset[str] = frozenset({"127.0.0.1", "localhost"})) -> None:
         self.app = app
         self.slow_ms = slow_ms
+        self.allowed_hosts = allowed_hosts
         self._log = logging.getLogger(__name__)
 
     async def __call__(self, scope, receive, send) -> None:
@@ -50,7 +51,7 @@ class _LocalOnlyMiddleware:
             return
 
         request = Request(scope)
-        if request.url.hostname not in {"127.0.0.1", "localhost"}:
+        if request.url.hostname not in self.allowed_hosts:
             response = JSONResponse({"detail": "Local access only"}, 403)
             await response(scope, receive, send)
             return
@@ -141,7 +142,8 @@ def create_app(records: HistoryReader | None = None, *, settings: Settings | Non
                 for issue in exc.errors()
             ]}, 422)
 
-        api.add_middleware(_LocalOnlyMiddleware, slow_ms=config.slow_ms)
+        allowed_hosts = frozenset({"127.0.0.1", "localhost", *([config.lan_ip] if config.lan_ip else [])})
+        api.add_middleware(_LocalOnlyMiddleware, slow_ms=config.slow_ms, allowed_hosts=allowed_hosts)
 
         @api.exception_handler(StorageUnavailable)
         @api.exception_handler(PyMongoError)
