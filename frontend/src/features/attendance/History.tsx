@@ -3,54 +3,10 @@ import { Download, Inbox } from 'lucide-react'
 import type { Filter, Props, Punch } from '../../shared/contracts'
 import { stamp } from '../../shared/time'
 import { apiPath } from '../../services/http'
-import { saveCorrection } from './corrections'
 import { useQuery, useSearch } from '../../services/useQuery'
+import { ReviewModal } from './ReviewModal'
 
 type Page = { rows: Punch[]; more: boolean }
-
-function Correction({ p, refresh }: { p: Punch; refresh: () => void }) {
-  const [note, setNote] = useState('')
-  return (
-    <details>
-      <summary>{p.correction ? stamp(p.correction) : 'Review'}</summary>
-      <form
-        className="correction"
-        onSubmit={async e => {
-          e.preventDefault()
-          const data = new FormData(e.currentTarget)
-          try {
-            await saveCorrection({
-              event_id: p.id,
-              corrected_at: new Date(String(data.get('time'))).toISOString(),
-              reason: data.get('reason'),
-              operator: data.get('operator'),
-            })
-            setNote('Correction saved')
-            refresh()
-          } catch (err) {
-            setNote((err as Error).message)
-          }
-        }}
-      >
-        <small>{p.reason}</small>
-        <label>
-          Corrected time (PC)
-          <input name="time" type="datetime-local" step="1" required />
-        </label>
-        <label>
-          Reason
-          <input name="reason" required maxLength={300} />
-        </label>
-        <label>
-          Operator
-          <input name="operator" required maxLength={80} />
-        </label>
-        <button>Save locally</button>
-        <small>{note}</small>
-      </form>
-    </details>
-  )
-}
 
 export function History({
   system,
@@ -68,6 +24,8 @@ export function History({
   })
   const [search, setSearch] = useState('')
   const [stack, setStack] = useState<string[]>([])
+  const [reviewPunch, setReviewPunch] = useState<Punch | null>(null)
+  const [notice, setNotice] = useState('')
   const term = useSearch(search)
   const department = useSearch(params.department)
   const query = new URLSearchParams({ ...params, department, search: term })
@@ -151,6 +109,11 @@ export function History({
       </div>
 
       {error && <p className="warning">{error}</p>}
+      {notice && (
+        <p className="notice-ok" role="status">
+          {notice}
+        </p>
+      )}
 
       {!data?.rows.length && !error && (
         <div className="empty">
@@ -197,7 +160,17 @@ export function History({
                     <span className={row.direction ? 'ok' : 'muted'}>{row.direction || 'Punch'}</span>
                   </td>
                   <td data-label="Local correction">
-                    <Correction p={row} refresh={refresh} />
+                    <button
+                      type="button"
+                      className="link"
+                      title={row.reason || 'Review or record local correction'}
+                      onClick={() => {
+                        setNotice('')
+                        setReviewPunch(row)
+                      }}
+                    >
+                      {row.correction ? stamp(row.correction) : 'Review'}
+                    </button>
                   </td>
                 </tr>
               ))}
@@ -232,6 +205,15 @@ export function History({
           </button>
         </div>
       </div>
+      <ReviewModal
+        punch={reviewPunch}
+        onClose={() => setReviewPunch(null)}
+        onSaved={() => {
+          refresh()
+          setNotice('Local correction saved')
+          setReviewPunch(null)
+        }}
+      />
     </section>
   )
 }

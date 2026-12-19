@@ -253,3 +253,87 @@
     }
   }
 }
+
+dialog.review-modal {
+  width: min(94vw, 560px);
+  max-height: 90vh;
+  overflow: auto;
+  margin: auto;
+  padding: 0;
+  border: 1px solid #6670ea;
+  border-radius: 1em;
+  background: linear-gradient(135deg, #131d47, #050f27);
+  color: #f3f6ff;
+
+  &::backdrop {
+    background: #01041bd1;
+    backdrop-filter: blur(6px);
+  }
+
+  .modal-body {
+    padding: 1.4em;
+    display: grid;
+    gap: 1em;
+  }
+
+  .modal-summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 0.65em;
+    padding: 0.85em;
+    border-radius: 0.75em;
+    background: #0a1836;
+    border: 1px solid #223b6c;
+    font-size: 0.9em;
+
+    span {
+      display: block;
+      font-size: 0.82em;
+      color: #93abd6;
+    }
+  }
+
+  .review-previous-reason {
+    margin: 0;
+    font-size: 0.88em;
+    color: #c7d6f3;
+
+    span {
+      color: #93abd6;
+      font-weight: 600;
+    }
+  }
+
+  .modal-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.85em;
+
+    label {
+      min-width: 0;
+    }
+
+    input {
+      width: 100%;
+    }
+
+    .full-span {
+      grid-column: 1 / -1;
+    }
+  }
+
+  .modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.65em;
+    flex-wrap: wrap;
+    padding-top: 0.5em;
+    border-top: 1px solid #213764;
+  }
+
+  @media (max-width: 560px) {
+    .modal-fields {
+      grid-template-columns: 1fr;
+    }
+  }
+}
