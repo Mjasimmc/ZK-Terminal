@@ -1,0 +1,1 @@
+"""Local Eezee attendance application."""

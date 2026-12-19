@@ -1,0 +1,7 @@
+fastapi==0.162.4
+uvicorn==0.54.0
+pydantic==2.14.3
+pymongo==4.20.3
+tzdata==2026.6
+XlsxWriter==3.3.6
+pywin32==312

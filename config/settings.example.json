@@ -1,0 +1,14 @@
+{
+  "server_port": 8010,
+  "mongo_port": 27017,
+  "database": "eezee_attendance",
+  "timeout_ms": 1500,
+  "pool_size": 8,
+  "recent_limit": 20,
+  "log_level": "info",
+  "timezone": "Asia/Kolkata",
+  "poll_seconds": 5,
+  "reconcile_minutes": 60,
+  "daily_backup": true,
+  "backup_days": 30
+}

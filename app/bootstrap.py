@@ -1,0 +1,104 @@
+"""Composition root. Create one storage client for the server lifetime."""
+
+import logging
+from time import monotonic
+from zoneinfo import ZoneInfo
+
+from contextlib import asynccontextmanager, contextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from pymongo.errors import PyMongoError
+from app.api.console import install_console
+from app.infrastructure.export import export_stream
+from app.infrastructure.monitor import Monitor, ownership
+from fastapi.staticfiles import StaticFiles
+
+from app.application.attendance import AttendanceQueries
+from app.application.reporting import Reporting
+from app.application.ports import HistoryReader, StorageUnavailable
+from app.config import RUNTIME, DIST, Settings, load_settings
+from app.api.routes import register_routes
+from app.infrastructure.mongo import MongoHistory, open_database
+
+
+@contextmanager
+def open_history(settings: Settings):
+    with open_database(port=settings.mongo_port, name=settings.database,
+                       timeout_ms=settings.timeout_ms, pool_size=settings.pool_size) as db:
+        yield MongoHistory(db)
+
+
+def create_app(records: HistoryReader | None = None, *, settings: Settings | None = None, runtime=None) -> FastAPI:
+    config = settings or load_settings()
+
+    @asynccontextmanager
+    async def lifespan(api: FastAPI):
+        if records is not None:
+            api.state.queries = AttendanceQueries(records)
+            yield
+        else:
+            folder = runtime or RUNTIME / config.database
+            with ownership(folder), open_database(
+                port=config.mongo_port, name=config.database, timeout_ms=config.timeout_ms,
+                pool_size=config.pool_size,
+            ) as db:
+                api.state.queries = AttendanceQueries(MongoHistory(db))
+                service = Monitor(folder, db, config)
+                api.state.monitor = service
+                api.state.reporting = Reporting(service.repo, ZoneInfo(config.timezone))
+                try:
+                    service.start()
+                    yield
+                finally:
+                    service.close()
+
+    api = FastAPI(title="Eezee Attendance", lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url=None)
+    register_routes(api, default_limit=config.recent_limit)
+    if records is None:
+        from fastapi.exceptions import RequestValidationError
+
+        @api.exception_handler(RequestValidationError)
+        async def invalid_request(request, exc):
+            # Never echo the submitted body, which may include a terminal key.
+            return JSONResponse({"detail": [
+                {field: issue[field] for field in ("loc", "type", "msg")}
+                for issue in exc.errors()
+            ]}, 422)
+
+        @api.middleware("http")
+        async def local_only(request: Request, call_next):
+            if request.url.hostname not in {"127.0.0.1", "localhost"}:
+                return JSONResponse({"detail": "Local access only"}, 403)
+            if request.method not in {"GET", "HEAD"}:
+                if request.headers.get("x-eezee-local") != "1" or request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
+                    return JSONResponse({"detail": "Use the local application"}, 403)
+            started = monotonic()
+            try:
+                response = await call_next(request)
+            except Exception as error:
+                logging.getLogger(__name__).error("Request failed (%s)", type(error).__name__)
+                return JSONResponse({"detail": "Local operation failed. Check application logs."}, 500)
+            elapsed = (monotonic() - started) * 1000
+            if elapsed >= config.slow_ms:
+                route = request.scope.get("route")
+                logging.getLogger(__name__).warning("Slow request %s %.0f ms", getattr(route, "path", "static"), elapsed)
+            return response
+
+        @api.exception_handler(StorageUnavailable)
+        @api.exception_handler(PyMongoError)
+        async def database_error(request, exc):
+            return JSONResponse({"detail": "Local MongoDB operation unavailable"}, 503)
+
+        def download(rows, kind):
+            content = "text/csv" if kind == "csv" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            return StreamingResponse(export_stream(rows, kind), media_type=content, headers={
+                "Content-Disposition": f'attachment; filename="attendance.{kind}"',
+            })
+
+        api.state.export = download
+        install_console(api, config)
+    if (DIST / "index.html").is_file():
+        api.mount("/", StaticFiles(directory=DIST, html=True), name="dashboard")
+    return api

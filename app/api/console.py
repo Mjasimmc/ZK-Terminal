@@ -1,0 +1,165 @@
+"""Local dashboard and configuration. There is no command passthrough."""
+
+import asyncio
+from datetime import date, datetime
+from ipaddress import IPv4Address, IPv4Network
+from typing import Literal
+from zoneinfo import ZoneInfo
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+
+from app.application.attendance import correct_time
+
+
+class Form(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class Device(Form):
+    name: str = Field(min_length=1, max_length=60)
+    ip: str
+    port: int = Field(default=4370, ge=1, le=65535)
+    pin: int | None = Field(default=None, ge=0, le=4294967295)
+    timezone: str
+    verified_direction: bool = False
+    enabled: bool = True
+    id: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
+
+    @field_validator("ip")
+    @classmethod
+    def local_network(cls, ip):
+        address = IPv4Address(ip)
+        if not any(address in IPv4Network(block) for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+            raise ValueError("Use the terminal's private LAN IPv4 address")
+        return ip
+
+    @field_validator("timezone")
+    @classmethod
+    def valid_timezone(cls, value):
+        try:
+            ZoneInfo(value)
+        except (KeyError, ValueError):
+            raise ValueError("Unknown IANA timezone") from None
+        return value
+
+
+class Profile(Form):
+    id: str = Field(min_length=1, max_length=100)
+    name: str = Field(max_length=80)
+    department: str = Field(max_length=80)
+
+
+class Correction(Form):
+    event_id: str = Field(pattern="^[a-f0-9]{64}$")
+    corrected_at: AwareDatetime
+    reason: str = Field(min_length=1, max_length=300)
+    operator: str = Field(min_length=1, max_length=80)
+
+
+def install_console(api: FastAPI, config):
+    tz = ZoneInfo(config.timezone)
+
+    def monitor():
+        return api.state.monitor
+
+    @api.get("/api/events")
+    async def events(request: Request):
+        async def stream():
+            revision = -1
+            ticks = 0
+            while not await request.is_disconnected() and not monitor().stop.is_set():
+                value = monitor().revision
+                if revision != value:
+                    revision = value
+                    yield f"data: {value}\n\n"
+                elif ticks % 20 == 0:
+                    yield ": keepalive\n\n"
+                ticks += 1
+                await asyncio.sleep(config.stream_seconds)
+        return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
+
+    @api.get("/api/ready")
+    def readiness():
+        service = monitor()
+        if not service.healthy or service.storage != "Ready":
+            raise HTTPException(503, "Storage or background workers unavailable")
+        return {"ready": True}
+
+    @api.get("/api/system")
+    def system():
+        service = monitor()
+        devices = service.devices()
+        return dict(storage=service.storage, pending=service.journal.pending(),
+                    workers=service.healthy, device_port=Device.model_fields["port"].default,
+                    devices=list(devices.values()), timezone=config.timezone,
+                    today=datetime.now(tz).date(), backup=service.backup_state)
+
+    @api.get("/api/dashboard")
+    def dashboard():
+        return api.state.reporting.today(monitor().devices())
+
+    @api.get("/api/sync-history/{device}")
+    def sync_history(device: str):
+        return monitor().repo.sync_runs(device)
+
+    @api.get("/api/directory")
+    def directory(search: str = Query("", max_length=80), page: int = Query(0, ge=0, le=100000), device: str = ""):
+        return monitor().repo.directory(search.strip(), page, device)
+
+    @api.post("/api/local/profile")
+    def save_profile(profile: Profile):
+        if not monitor().repo.profile(profile.id, profile.name, profile.department):
+            raise HTTPException(404, "Employee not found")
+        monitor().notify()
+        return {"ok": True}
+
+    @api.post("/api/local/corrections")
+    def correction(form: Correction):
+        try:
+            correct_time(monitor().repo, **form.model_dump())
+        except ValueError:
+            raise HTTPException(404, "Original record not found") from None
+        monitor().notify()
+        return {"ok": True}
+
+    @api.get("/api/history")
+    def history(start: date | None = None, end: date | None = None, device: str = "",
+                search: str = Query("", max_length=80), department: str = Query("", max_length=80),
+                employee: str = Query("", max_length=100), punch: int | None = None,
+                order: Literal["asc", "desc"] = "desc", live: bool = False,
+                after: AwareDatetime | None = None, key: str = Query("", pattern="^([a-f0-9]{64})?$"),
+                limit: int = Query(50, ge=1, le=100), export: Literal["csv", "xlsx"] | None = None):
+        try:
+            rows = api.state.reporting.history(
+                monitor().devices(), start=start, end=end, device=device, search=search,
+                department=department, punch=punch, employee=employee, order=order,
+                live=live, after=after, key=key, limit=limit, export=bool(export),
+            )
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        if export:
+            return api.state.export(rows, export)
+        items = list(rows)
+        return {"rows": items[:limit], "more": len(items) > limit}
+
+    @api.post("/api/local/connections/{action}")
+    def connection(action: Literal["test", "save"], form: Device):
+        try:
+            return monitor().configure(form.model_dump(), action == "save")
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+
+    @api.post("/api/local/monitor/{key}/{action}")
+    def manage(key: str, action: Literal["sync", "retire"]):
+        try:
+            monitor().manage(key, action)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {"ok": True}
+
+    @api.post("/api/local/backup")
+    def request_backup():
+        monitor().backup_requested.set()
+        return {"ok": True}
