@@ -18,7 +18,7 @@ The app binds to IPv4 loopback. It has no login and is intended for a trusted lo
 
 The system uses server-sent events. The Live updates indicator describes the connection between browser and service. Device status and database status are independent. Enrolment counts are device-specific. A person enrolled on two machines can be counted twice.
 
-See the [audit and migration map](docs/migration.md) for the changes and rollout constraints.
+See the [complete source documentation](docs/source-documentation.md) for a full explanation of modules, subsystems, database schemas, and HTTP endpoints, and the [audit and migration map](docs/migration.md) for rollout constraints.
 
 ## Project map
 
@@ -100,6 +100,7 @@ Restart the API and any running Vite dev server after editing settings. Vite rea
 | stream_seconds | SSE revision check interval, default 0.75 |
 | slow_ms | Log slow HTTP response setup above this threshold, default 1000 |
 | log_bytes, log_files | Rotation size and retained file count, defaults 2000000 and 5 |
+| lan_ip | Optional private non-loopback IPv4 address to expose the HTTP dashboard/API on LAN alongside 127.0.0.1 |
 
 Use GET /api/health for a direct ping and GET /api/ready for last known storage and worker readiness. Readiness returns HTTP 503 during storage failure. A disconnected device is reported separately in /api/system. Monitor pending counts and disk space during outages. A waiting device resumes polling after the journal drains below the threshold. Device capacity determines how long missed records remain available.
 

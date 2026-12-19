@@ -1,6 +1,6 @@
 # Project architecture
 
-[Setup and configuration](../README.md)
+[Setup and configuration](../README.md) · [Complete source documentation](source-documentation.md)
 
 ```text
 app/
