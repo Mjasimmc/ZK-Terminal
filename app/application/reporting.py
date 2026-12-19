@@ -25,6 +25,7 @@ class HistoryFilter:
 class Reports(Protocol):
     def rows(self, criteria: HistoryFilter, devices: dict, limit: int) -> Iterator[dict]: ...
     def totals(self, start: datetime, devices: dict) -> dict: ...
+    def daily_presence(self, start: datetime, devices: dict) -> dict: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +36,10 @@ class Reporting:
     def today(self, devices: dict) -> dict:
         day = datetime.now(self.timezone).date()
         return self.records.totals(datetime.combine(day, time.min, self.timezone), devices)
+
+    def presence(self, devices: dict) -> dict:
+        day = datetime.now(self.timezone).date()
+        return self.records.daily_presence(datetime.combine(day, time.min, self.timezone), devices)
 
     def history(self, devices: dict, *, start: date | None, end: date | None,
                 device: str, search: str, department: str, punch: int | None, employee: str,

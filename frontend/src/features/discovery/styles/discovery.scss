@@ -1,0 +1,330 @@
+.discovery-page {
+  display: grid;
+  gap: 1em;
+
+  .net-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 0.75em;
+  }
+
+  .net-card {
+    display: grid;
+    gap: 0.35em;
+    padding: 0.8em 0.95em;
+    border-radius: 0.75em;
+    border: 1px solid #223b6c;
+    background: linear-gradient(135deg, #0b1c3a, #061129);
+  }
+
+  .net-card.down {
+    opacity: 0.68;
+    border-style: dashed;
+  }
+
+  .net-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5em 1em;
+    font-size: 0.86em;
+    color: #b7c6e4;
+  }
+
+  .scan-bar {
+    display: grid;
+    gap: 0.45em;
+    padding: 0.75em 0.9em;
+    border-radius: 0.7em;
+    background: #0a1b39;
+    border: 1px solid #2a4780;
+  }
+
+  .scan-track {
+    height: 6px;
+    border-radius: 999px;
+    background: #14284e;
+    overflow: hidden;
+  }
+
+  .scan-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #7455ff, #32d6ff);
+    transition: width 0.25s ease;
+  }
+
+  @keyframes pulse-radar {
+    0% { transform: scale(0.95); opacity: 0.75; }
+    50% { transform: scale(1.1); opacity: 1; }
+    100% { transform: scale(0.95); opacity: 0.75; }
+  }
+
+  .scanning-icon {
+    color: #48e4ff;
+    animation: pulse-radar 1.3s ease-in-out infinite;
+  }
+
+  .summary-cards {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0.7em;
+  }
+
+  .summary-card {
+    display: grid;
+    gap: 0.25em;
+    text-align: left;
+    padding: 0.85em 0.95em;
+    border-radius: 0.78em;
+    border: 1px solid #213a69;
+    background: linear-gradient(135deg, #0d2042, #05122c);
+    color: inherit;
+    justify-content: stretch;
+  }
+
+  .summary-card.active {
+    border-color: #6c72ff;
+    box-shadow: inset 0 0 0 1px #6c72ff;
+  }
+
+  .summary-card strong {
+    font-size: 1.65em;
+    line-height: 1.1;
+    color: #ffffff;
+  }
+
+  .summary-card small {
+    color: #a9bce2;
+    font-size: 0.83em;
+  }
+
+  .filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45em;
+    align-items: center;
+  }
+
+  .filter-pill {
+    padding: 0.45em 0.8em;
+    font-size: 0.86em;
+    border-radius: 999px;
+    background: #102246;
+    border: 1px solid #284172;
+    color: #c5d4f1;
+    font-weight: 500;
+  }
+
+  .filter-pill.active {
+    background: linear-gradient(120deg, #5c3cd1, #2751b5);
+    border-color: #7e80ff;
+    color: #ffffff;
+    font-weight: 600;
+  }
+
+  .search-wrap {
+    position: relative;
+    min-width: min(280px, 100%);
+    flex: 1 1 240px;
+
+    svg {
+      position: absolute;
+      left: 0.75em;
+      top: 50%;
+      transform: translateY(-50%);
+      color: #8ea7d4;
+      pointer-events: none;
+    }
+
+    input {
+      width: 100%;
+      padding-left: 2.35em;
+    }
+  }
+
+  .device-cards {
+    display: grid;
+    gap: 0.75em;
+  }
+
+  .device-card {
+    display: grid;
+    gap: 0.75em;
+    padding: 1em 1.1em;
+    border-radius: 0.85em;
+    border: 1px solid #233f73;
+    background: linear-gradient(135deg, #0d2043, #06132c);
+  }
+
+  .device-card.priority {
+    border-color: #36788d;
+    box-shadow: 0 0 1.1em #1db5d61f;
+  }
+
+  .device-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.8em;
+    flex-wrap: wrap;
+  }
+
+  .device-title {
+    display: flex;
+    align-items: center;
+    gap: 0.75em;
+    min-width: 0;
+  }
+
+  .device-icon {
+    width: 2.5em;
+    height: 2.5em;
+    border-radius: 0.7em;
+    display: grid;
+    place-items: center;
+    flex: none;
+    background: linear-gradient(145deg, #273473, #112246);
+    border: 1px solid #4159a6;
+    color: #8ae7ff;
+  }
+
+  .device-icon.biometric {
+    background: linear-gradient(145deg, #1b4f6e, #0d2849);
+    border-color: #2f9db8;
+    color: #5cf5d8;
+  }
+
+  .badge-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4em;
+    align-items: center;
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35em;
+    border-radius: 999px;
+    padding: 0.28em 0.7em;
+    font-size: 0.8em;
+    font-weight: 600;
+    border: 1px solid transparent;
+  }
+
+  .badge.ok {
+    background: #0b383e;
+    color: #48eece;
+    border-color: #196b6d;
+  }
+
+  .badge.info {
+    background: #143266;
+    color: #7cd5ff;
+    border-color: #2c5b9e;
+  }
+
+  .badge.warn {
+    background: #3d2838;
+    color: #ffc59e;
+    border-color: #73475c;
+  }
+
+  .badge.muted {
+    background: #102043;
+    color: #9bb1da;
+    border-color: #233b6a;
+  }
+
+  .device-specs {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 0.55em 0.9em;
+    margin: 0;
+  }
+
+  .device-specs div {
+    min-width: 0;
+  }
+
+  .device-specs dt {
+    font-size: 0.78em;
+    color: #8fa6d1;
+  }
+
+  .device-specs dd {
+    margin: 0.15em 0 0;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+
+  .device-foot {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75em;
+    flex-wrap: wrap;
+    padding-top: 0.55em;
+    border-top: 1px solid #1b315b;
+  }
+
+  @media (max-width: 900px) {
+    .summary-cards {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+}
+
+dialog.registration-modal {
+  width: min(94vw, 600px);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 0;
+  border: 1px solid #6670ea;
+  border-radius: 1em;
+  background: linear-gradient(135deg, #131d47, #050f27);
+  color: #f3f6ff;
+
+  &::backdrop {
+    background: #01041bd1;
+    backdrop-filter: blur(6px);
+  }
+
+  .modal-body {
+    padding: 1.4em;
+    display: grid;
+    gap: 1em;
+  }
+
+  .modal-summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+    gap: 0.6em;
+    padding: 0.85em;
+    border-radius: 0.75em;
+    background: #0a1836;
+    border: 1px solid #223b6c;
+    font-size: 0.9em;
+  }
+
+  .modal-summary span {
+    display: block;
+    font-size: 0.82em;
+    color: #93abd6;
+  }
+
+  .tenant-toggle {
+    display: flex;
+    gap: 0.5em;
+    flex-wrap: wrap;
+  }
+
+  .modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.65em;
+    flex-wrap: wrap;
+    padding-top: 0.5em;
+    border-top: 1px solid #213764;
+  }
+}

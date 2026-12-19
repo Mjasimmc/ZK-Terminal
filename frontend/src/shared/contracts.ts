@@ -16,5 +16,21 @@ export type Punch = {
 export type Employee = { id: string; name: string; department: string; device: string; code: string }
 export type Totals = { employees: number; people: number; punches: number; inside: number | null; outside: number | null }
 
+export type PresenceRow = {
+  id: string; code: string; name: string; department: string; device_id: string; device: string
+  first_at: string | null; last_at: string | null; punches: number
+  status: 'INSIDE' | 'OUT' | 'PUNCHED' | 'ABSENT'
+}
+export type PresenceResponse = {
+  summary: { enrolled: number; present: number; inside: number; outside: number; absent: number }
+  rows: PresenceRow[]
+}
+export type RegisteredDevice = Device & {
+  tenant_id?: string | null; tenant_name?: string; location?: string
+  manufacturer?: string; model?: string | null; mac_address?: string | null
+  network_interface?: string | null; connection_type?: string
+  registered_at?: string | null
+}
+
 export type Filter = {employee?: string; label?: string}
 export type Props = {system: System; revision: number; refresh: () => void}

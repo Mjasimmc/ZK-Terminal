@@ -70,6 +70,17 @@ class Repository:
                 "local_name": name, "department": department,
             }}).matched_count
 
+    def bulk_department(self, keys: list[str], department: str) -> int:
+        with self.write_lock:
+            return self.db.employees.update_many(
+                {"_id": {"$in": keys}},
+                {"$set": {"department": department}},
+            ).matched_count
+
+    def departments(self) -> list[str]:
+        values = self.db.employees.distinct("department")
+        return sorted({v.strip() for v in values if isinstance(v, str) and v.strip()}, key=str.lower)
+
     @staticmethod
     def employee(row):
         return dict(id=row["_id"], name=row.get("local_name") or row.get("machine_name") or "",
@@ -80,8 +91,8 @@ class Repository:
                     {"_id": 0, "finished": 1, "records": 1, "users": 1, "skipped": 1}
                 ).sort("finished", -1).limit(12))
 
-    def directory(self, search="", page=0, device=""):
-        query = self._employee_filter(search, "")
+    def directory(self, search="", page=0, device="", department=""):
+        query = self._employee_filter(search, department)
         if device:
             query["device"] = device
         docs = self.db.employees.find(query).sort("_id").skip(page * 50).limit(51)
@@ -89,13 +100,17 @@ class Repository:
 
     @staticmethod
     def _employee_filter(search, department):
-        result = {}
+        clauses = []
         if search:
             regex = re.compile(re.escape(search), re.I)
-            result["$or"] = [{k: regex} for k in ("code", "local_name", "machine_name")]
-        if department:
-            result["department"] = department
-        return result
+            clauses.append({"$or": [{k: regex} for k in ("code", "local_name", "machine_name")]})
+        if department == "__unassigned__":
+            clauses.append({"$or": [{"department": {"$exists": False}}, {"department": ""}]})
+        elif department:
+            clauses.append({"department": department})
+        if not clauses:
+            return {}
+        return clauses[0] if len(clauses) == 1 else {"$and": clauses}
 
     def _cursor(self, criteria: HistoryFilter, limit: int):
         query = {}
@@ -177,6 +192,95 @@ class Repository:
         return dict(employees=self.db.employees.count_documents({}, hint="_id_"), people=people, punches=punches,
                     inside=inside if people and inside + outside == people else None,
                     outside=outside if people and inside + outside == people else None)
+
+    def daily_presence(self, start, devices):
+        punch_cursor = self.db.punches.aggregate([
+            {"$match": {"occurred_at": {"$gte": start, "$lt": start + timedelta(days=1)}}},
+            {"$sort": {"occurred_at": 1, "_id": 1}},
+            {"$group": {
+                "_id": ["$device_id", "$employee_code"],
+                "first_at": {"$first": "$occurred_at"},
+                "last_at": {"$last": "$occurred_at"},
+                "last_punch": {"$last": "$raw_punch"},
+                "count": {"$sum": 1},
+            }},
+        ])
+        activity = {}
+        for row in punch_cursor:
+            key = member(row["_id"][0], row["_id"][1])
+            activity[key] = row
+
+        employees_by_id = {}
+        for emp in self.db.employees.find({}):
+            employees_by_id[emp["_id"]] = self.employee(emp)
+
+        all_keys = set(employees_by_id) | set(activity)
+        rows = []
+        present = inside = outside = absent = 0
+        for key in all_keys:
+            emp = employees_by_id.get(key)
+            act = activity.get(key)
+            if emp:
+                device_id = emp["device"]
+                code = emp["code"]
+                name = emp["name"]
+                department = emp["department"]
+            else:
+                device_id, code = act["_id"]
+                name = ""
+                department = ""
+            source = devices.get(device_id, {})
+            device_name = source.get("name", device_id)
+            verified = bool(source.get("verified_direction"))
+            if act:
+                present += 1
+                last_punch = act.get("last_punch")
+                if verified and last_punch == 0:
+                    status = "INSIDE"
+                    inside += 1
+                elif verified and last_punch == 1:
+                    status = "OUT"
+                    outside += 1
+                else:
+                    status = "PUNCHED"
+                rows.append(dict(
+                    id=key, code=code, name=name, department=department,
+                    device_id=device_id, device=device_name,
+                    first_at=act["first_at"].isoformat(),
+                    last_at=act["last_at"].isoformat(),
+                    punches=act["count"], status=status,
+                ))
+            else:
+                absent += 1
+                rows.append(dict(
+                    id=key, code=code, name=name, department=department,
+                    device_id=device_id, device=device_name,
+                    first_at=None, last_at=None,
+                    punches=0, status="ABSENT",
+                ))
+
+        order = {"INSIDE": 0, "OUT": 1, "PUNCHED": 2, "ABSENT": 3}
+        rows.sort(key=lambda r: (
+            order.get(r["status"], 4),
+            "" if r["last_at"] is None else r["last_at"],
+            (r["name"] or r["code"]).lower(),
+        ))
+        # Sort present employees by most recent punch first while keeping absent sorted alphabetically.
+        present_rows = [r for r in rows if r["status"] != "ABSENT"]
+        present_rows.sort(key=lambda r: (r["last_at"] or "", (r["name"] or r["code"]).lower()), reverse=True)
+        absent_rows = [r for r in rows if r["status"] == "ABSENT"]
+        absent_rows.sort(key=lambda r: ((r["name"] or r["code"]).lower(), r["code"]))
+
+        return {
+            "summary": {
+                "enrolled": len(all_keys),
+                "present": present,
+                "inside": inside,
+                "outside": outside,
+                "absent": absent,
+            },
+            "rows": present_rows + absent_rows,
+        }
 
     def append_adjustment(self, correction):
         with self.write_lock:

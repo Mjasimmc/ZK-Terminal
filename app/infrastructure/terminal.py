@@ -17,8 +17,15 @@ OK, UNAUTHORIZED, PREPARE, DATA = 2000, 2005, 1500, 1501
 READ_USERS = pack("<bhii", 1, 9, 5, 0)
 READ_LOG = pack("<bhii", 1, 13, 0, 0)
 SERIAL_FIELD = b"~SerialNumber\x00"
+INFO_FIELDS = (
+    SERIAL_FIELD,
+    b"~DeviceName\x00",
+    b"~Platform\x00",
+    b"~OEMVendor\x00",
+    b"MAC\x00",
+)
 MAX_BYTES = 128 * 1024 * 1024
-HEADER = b"PP\x82r"
+HEADER = b"PP\x82}"
 
 
 class ReadError(Exception):
@@ -34,7 +41,7 @@ def permitted(op, data):
     if op == AUTH:
         return len(data) == 4
     if op == SERIAL:
-        return data == SERIAL_FIELD
+        return data in INFO_FIELDS
     return op in (CONNECT, EXIT, COUNTS) and data == b""
 
 
@@ -69,19 +76,24 @@ class _Session:
             raise ReadError("Invalid ZK TCP frame")
         frame = self._exact(length)
         code, _, session, self.reply = unpack_from("<4H", frame)
-        if self.session and session != self.session:
+        if self.session and session != self.session and not (code == DATA and session == 0):
             raise ReadError("Terminal session changed")
-        self.session = session
+        if not self.session:
+            self.session = session
         return code, frame[8:]
 
     def _request(self, op, data=b""):
         # Every outgoing frame passes this gate, including nested buffer requests.
         if not permitted(op, data):
             raise ReadError("Unsupported terminal operation")
-        raw = pack("<4H", op, 0, self.session, self.reply) + data
+        next_reply = (self.reply + 1) & 0xFFFF
+        raw = pack("<4H", op, 0, self.session, next_reply) + data
         words = raw + bytes(len(raw) % 2)
-        checksum = (~sum(unpack(f"<{len(words)//2}H", words))) % 65535
-        packet = pack("<4H", op, checksum, self.session, (self.reply + 1) % 65535) + data
+        total = sum(unpack(f"<{len(words)//2}H", words))
+        while total > 0xFFFF:
+            total = (total & 0xFFFF) + (total >> 16)
+        checksum = (~total) & 0xFFFF
+        packet = pack("<4H", op, checksum, self.session, next_reply) + data
         self.stream.sendall(HEADER + pack("<I", len(packet)) + packet)
         return self._receive()
 
@@ -211,6 +223,83 @@ def punches(device, directory, data, width, skip=0):
 def probe(device, pin):
     with connect(device, pin) as session:
         return session.identify()
+
+
+def _read_option(session, field: bytes) -> str | None:
+    try:
+        code, data = session._request(SERIAL, field)
+    except (OSError, ReadError):
+        return None
+    if code != OK:
+        return None
+    raw = data.partition(b"=")[2].split(b"\0")[0].strip()
+    if not raw:
+        return None
+    text_val = raw.decode("ascii", errors="ignore").strip()
+    if not text_val or text_val.upper() in ("N/A", "NONE", "NULL") or text_val == "0":
+        return None
+    return text_val
+
+
+def identify_for_discovery(ip: str, port: int = 4370, pin: int | None = None, timeout: float = 1.2) -> dict | None:
+    """Read-only ZK TCP identification for discovery and registration verification.
+
+    Never reads user directories or attendance punch logs.
+    """
+    try:
+        stream_ctx = create_connection((ip, port), timeout=timeout)
+    except OSError:
+        return None
+    with stream_ctx as stream:
+        session = _Session(stream)
+        session.deadline = monotonic() + max(timeout * 3, 5.0)
+        try:
+            code, _ = session._request(CONNECT)
+            if code == UNAUTHORIZED:
+                attempt_pin = 0 if pin is None else pin
+                code, _ = session._request(AUTH, _key(attempt_pin, session.session))
+                if code != OK:
+                    try:
+                        session._request(EXIT)
+                    except (OSError, ReadError):
+                        pass
+                    return {
+                        "reachable": True,
+                        "compatible": True,
+                        "auth_required": True,
+                        "auth_failed": pin is not None,
+                        "identity_verified": False,
+                        "ip": ip,
+                        "port": port,
+                    }
+            elif code != OK:
+                return None
+
+            serial = _read_option(session, SERIAL_FIELD)
+            device_name = _read_option(session, b"~DeviceName\x00")
+            platform = _read_option(session, b"~Platform\x00")
+            vendor = _read_option(session, b"~OEMVendor\x00")
+            mac = _read_option(session, b"MAC\x00")
+            try:
+                session._request(EXIT)
+            except (OSError, ReadError):
+                pass
+            return {
+                "reachable": True,
+                "compatible": True,
+                "auth_required": False,
+                "auth_failed": False,
+                "identity_verified": bool(serial),
+                "ip": ip,
+                "port": port,
+                "serial": serial,
+                "device_name": device_name,
+                "model": platform,
+                "manufacturer": vendor or "ZKTeco",
+                "mac_address": mac,
+            }
+        except (OSError, ReadError):
+            return None
 
 
 def snapshot(device, pin, previous=None):

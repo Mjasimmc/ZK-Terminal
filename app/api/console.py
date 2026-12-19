@@ -51,6 +51,11 @@ class Profile(Form):
     department: str = Field(max_length=80)
 
 
+class BulkDepartment(Form):
+    ids: list[str] = Field(min_length=1, max_length=200)
+    department: str = Field(max_length=80)
+
+
 class Correction(Form):
     event_id: str = Field(pattern="^[a-f0-9]{64}$")
     corrected_at: AwareDatetime
@@ -100,13 +105,26 @@ def install_console(api: FastAPI, config):
     def dashboard():
         return api.state.reporting.today(monitor().devices())
 
+    @api.get("/api/today-presence")
+    def today_presence():
+        return api.state.reporting.presence(monitor().devices())
+
+    @api.get("/api/departments")
+    def departments():
+        return monitor().repo.departments()
+
     @api.get("/api/sync-history/{device}")
     def sync_history(device: str):
         return monitor().repo.sync_runs(device)
 
     @api.get("/api/directory")
-    def directory(search: str = Query("", max_length=80), page: int = Query(0, ge=0, le=100000), device: str = ""):
-        return monitor().repo.directory(search.strip(), page, device)
+    def directory(
+        search: str = Query("", max_length=80),
+        page: int = Query(0, ge=0, le=100000),
+        device: str = "",
+        department: str = Query("", max_length=80),
+    ):
+        return monitor().repo.directory(search.strip(), page, device, department.strip())
 
     @api.post("/api/local/profile")
     def save_profile(profile: Profile):
@@ -114,6 +132,14 @@ def install_console(api: FastAPI, config):
             raise HTTPException(404, "Employee not found")
         monitor().notify()
         return {"ok": True}
+
+    @api.post("/api/local/profiles/department")
+    def save_bulk_department(form: BulkDepartment):
+        matched = monitor().repo.bulk_department(form.ids, form.department)
+        if not matched:
+            raise HTTPException(404, "No matching employees found")
+        monitor().notify()
+        return {"ok": True, "updated": matched}
 
     @api.post("/api/local/corrections")
     def correction(form: Correction):
@@ -147,7 +173,12 @@ def install_console(api: FastAPI, config):
     @api.post("/api/local/connections/{action}")
     def connection(action: Literal["test", "save"], form: Device):
         try:
-            return monitor().configure(form.model_dump(), action == "save")
+            result = monitor().configure(form.model_dump(), action == "save")
+            if action == "save" and result.get("id"):
+                repo = getattr(api.state, "device_repo", None)
+                if repo is not None:
+                    repo.sync_device_settings(result["id"], form.model_dump(exclude={"id", "pin"}))
+            return result
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
 
@@ -155,6 +186,10 @@ def install_console(api: FastAPI, config):
     def manage(key: str, action: Literal["sync", "retire"]):
         try:
             monitor().manage(key, action)
+            if action == "retire":
+                repo = getattr(api.state, "device_repo", None)
+                if repo is not None:
+                    repo.set_status(key, "RETIRED")
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
         return {"ok": True}

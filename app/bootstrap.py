@@ -20,6 +20,12 @@ from app.application.ports import HistoryReader, StorageUnavailable
 from app.config import RUNTIME, DIST, Settings, load_settings
 from app.api.routes import register_routes
 from app.infrastructure.mongo import MongoHistory, open_database
+from app.modules.devices.connection_manager import ConnectionManager
+from app.modules.devices.device_repository import DeviceRepository
+from app.modules.devices.registration_service import RegistrationService
+from app.modules.discovery.api.routes import install_discovery_routes
+from app.modules.discovery.application.discovery_service import DiscoveryService
+from app.modules.discovery.infrastructure.discovery_cache import DiscoveryCache
 
 
 @contextmanager
@@ -47,10 +53,29 @@ def create_app(records: HistoryReader | None = None, *, settings: Settings | Non
                 service = Monitor(folder, db, config)
                 api.state.monitor = service
                 api.state.reporting = Reporting(service.repo, ZoneInfo(config.timezone))
+                device_repo = DeviceRepository(db)
+                conn_manager = ConnectionManager(service, device_repo)
+                disc_cache = DiscoveryCache(ttl_seconds=600)
+                discovery = DiscoveryService(
+                    monitor=service,
+                    cache=disc_cache,
+                    connection_manager=conn_manager,
+                )
+                registration = RegistrationService(
+                    monitor=service,
+                    cache=disc_cache,
+                    repository=device_repo,
+                    connection_manager=conn_manager,
+                )
+                api.state.device_repo = device_repo
+                api.state.discovery = discovery
+                api.state.registration = registration
                 try:
                     service.start()
+                    discovery.start()
                     yield
                 finally:
+                    discovery.close()
                     service.close()
 
     api = FastAPI(title="Eezee Attendance", lifespan=lifespan,
@@ -99,6 +124,7 @@ def create_app(records: HistoryReader | None = None, *, settings: Settings | Non
 
         api.state.export = download
         install_console(api, config)
+        install_discovery_routes(api)
     if (DIST / "index.html").is_file():
         api.mount("/", StaticFiles(directory=DIST, html=True), name="dashboard")
     return api

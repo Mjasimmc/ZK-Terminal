@@ -84,6 +84,20 @@ class Journal:
         with self.connection() as db:
             db.execute("UPDATE devices SET retired=1 WHERE id=?", (key,))
 
+    def update_endpoint(self, key: str, ip: str, port: int) -> None:
+        with self.connection() as db:
+            row = db.execute("SELECT settings FROM devices WHERE id=?", (key,)).fetchone()
+            if not row:
+                return
+            settings = json.loads(row[0])
+            settings["ip"] = ip
+            settings["port"] = int(port)
+            db.execute("UPDATE devices SET settings=? WHERE id=?", (json.dumps(settings), key))
+
+    def delete_uncommitted(self, key: str) -> None:
+        with self.connection() as db:
+            db.execute("DELETE FROM devices WHERE id=?", (key,))
+
     def pending(self, key=None):
         with self.connection() as db:
             clause = " WHERE device=?" if key else ""
