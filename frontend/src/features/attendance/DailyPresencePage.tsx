@@ -172,7 +172,7 @@ export function DailyPresencePage({ system, revision, timeline, onDiscover }: Pr
               <tbody>
                 {filtered.map(row => (
                   <tr key={row.id}>
-                    <td>
+                    <td data-label="Employee">
                       <button
                         type="button"
                         className="person"
@@ -188,7 +188,7 @@ export function DailyPresencePage({ system, revision, timeline, onDiscover }: Pr
                     <td data-label="Last punch">{stamp(row.last_at)}</td>
                     <td data-label="Count">{row.punches}</td>
                     <td data-label="Status">{statusBadge(row)}</td>
-                    <td>
+                    <td data-label="Timeline">
                       <button
                         type="button"
                         className="link"

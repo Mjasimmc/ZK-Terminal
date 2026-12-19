@@ -9,8 +9,8 @@ from zoneinfo import ZoneInfo
 
 @dataclass(frozen=True, slots=True)
 class HistoryFilter:
-    begin: datetime
-    finish: datetime
+    begin: datetime | None
+    finish: datetime | None
     device: str
     search: str
     department: str
@@ -49,9 +49,10 @@ class Reporting:
         last = end or first
         if first > last or last == date.max or first.year < 1900:
             raise ValueError("Invalid date range")
+        apply_dates = (not live) or (start is not None) or (end is not None)
         criteria = HistoryFilter(
-            datetime.combine(first, time.min, self.timezone),
-            datetime.combine(last + timedelta(days=1), time.min, self.timezone),
+            datetime.combine(first, time.min, self.timezone) if apply_dates else None,
+            datetime.combine(last + timedelta(days=1), time.min, self.timezone) if apply_dates else None,
             device, search.strip(), department, punch, employee, order == "asc",
             live, None if export else after, key,
         )

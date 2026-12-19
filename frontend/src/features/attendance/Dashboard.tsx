@@ -74,7 +74,16 @@ export function Dashboard({page,children,navigate:open,connected,system,error,re
   return <div className="hr">
     <div className="wires" aria-hidden="true"><i/><i/><i/><i/><i/><i/></div>
     <div className="center">
-      <nav className="dock" aria-label="Main navigation">{navigation}</nav>
+      <div className="bottom-bar">
+        <nav className="dock" aria-label="Main navigation">{navigation}</nav>
+        {page !== 'Live' && (
+          <button type="button" className="live-pill" onClick={() => navigate('Live')}>
+            <span className={connected ? '' : 'warn'} />
+            Live monitoring
+            <ChevronRight />
+          </button>
+        )}
+      </div>
       <div className="console">
         <header><Fingerprint/><strong>Eezee Attendance</strong><small>{status}</small>
           <div className="search"><Search/><input aria-label="Search sections" placeholder="Search sections…" value={query} onChange={e=>search(e.target.value)}
@@ -102,7 +111,6 @@ export function Dashboard({page,children,navigate:open,connected,system,error,re
           </div>
           <article className="quick"><h3>Quick actions</h3><div>{navigation.slice(1)}<button onClick={refresh}><RefreshCw/>Refresh</button></div></article>
           </> : <section className="workspace" key={page} aria-label={titles[page]}>{children}</section>}
-          {page !== 'Live' && <div className="board-footer"><button onClick={()=>navigate('Live')}><span className={connected?'':'warn'}/>Live monitoring<ChevronRight/></button></div>}
         </main>
       </div>
     </div>

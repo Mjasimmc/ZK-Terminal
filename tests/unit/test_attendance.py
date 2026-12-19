@@ -1,14 +1,17 @@
 from dataclasses import FrozenInstanceError, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from unittest import TestCase
 from unittest.mock import Mock, patch
+from zoneinfo import ZoneInfo
 
 from pymongo.errors import DuplicateKeyError, ServerSelectionTimeoutError
 
 from app.application.attendance import AttendanceQueries, collect, record_adjustment
 from app.application.ports import AttendanceSource, StorageUnavailable
+from app.application.reporting import Reporting
 from app.domain import IdentityConflict, LocalAdjustment, OriginalPunch
 from app.infrastructure.mongo import MongoHistory, MongoRecords, open_database
+from app.infrastructure.repository import Repository
 
 
 class AttendanceTests(TestCase):
@@ -90,3 +93,40 @@ class AttendanceTests(TestCase):
         self.assertEqual(client.call_args.args, ("127.0.0.1", 27019))
         self.assertTrue(client.call_args.kwargs["directConnection"])
         client.return_value.__exit__.assert_called_once()
+
+    def test_live_history_deduplicates_per_employee(self):
+        db = Mock()
+        db.punches.aggregate.return_value = []
+        db.punches.find.return_value.sort.return_value.limit.return_value = []
+        repo = Repository(db)
+        reporting = Reporting(repo, ZoneInfo("Asia/Kolkata"))
+
+        list(reporting.history(
+            {}, start=date(2026, 12, 19), end=date(2026, 12, 19), device="",
+            search="", department="", punch=None, employee="", order="desc",
+            live=True, after=None, key="", limit=50, export=False,
+        ))
+        today_pipeline = db.punches.aggregate.call_args.args[0]
+        self.assertIn("$match", today_pipeline[0])
+        self.assertIn("occurred_at", today_pipeline[0]["$match"])
+        group_stage = next(stage["$group"] for stage in today_pipeline if "$group" in stage)
+        self.assertEqual(group_stage["_id"], ["$device_id", "$employee_code"])
+        self.assertEqual(group_stage["doc"], {"$first": "$$ROOT"})
+        self.assertEqual(today_pipeline[-1], {"$limit": 51})
+
+        db.punches.aggregate.reset_mock()
+        list(reporting.history(
+            {}, start=None, end=None, device="", search="", department="",
+            punch=None, employee="", order="desc", live=True, after=None, key="",
+            limit=50, export=False,
+        ))
+        all_pipeline = db.punches.aggregate.call_args.args[0]
+        self.assertNotIn("$match", all_pipeline[0])
+        self.assertTrue(any("$group" in stage for stage in all_pipeline))
+
+        list(reporting.history(
+            {}, start=date(2026, 12, 19), end=date(2026, 12, 19), device="",
+            search="", department="", punch=None, employee="", order="desc",
+            live=False, after=None, key="", limit=50, export=False,
+        ))
+        db.punches.find.assert_called_once()

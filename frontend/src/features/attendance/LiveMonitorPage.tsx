@@ -1,5 +1,17 @@
-import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, Clock3, Fingerprint, Pause, Play, Radio, Wifi, WifiOff } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ArrowRight,
+  ArrowUpDown,
+  Clock3,
+  Fingerprint,
+  Inbox,
+  Pause,
+  Play,
+  Radio,
+  ScanLine,
+  Wifi,
+  WifiOff,
+} from 'lucide-react'
 import { useQuery } from '../../services/useQuery'
 import type { Filter, Punch, System } from '../../shared/contracts'
 import { stamp } from '../../shared/time'
@@ -15,29 +27,67 @@ type LivePage = { rows: Punch[]; more: boolean }
 
 export function LiveMonitorPage({ system, revision, connected, timeline }: Props) {
   const [paused, setPaused] = useState<LivePage>()
-  const { value, busy, error } = useQuery<LivePage>('history?live=true&limit=50', revision, !paused)
+  const [todayOnly, setTodayOnly] = useState(true)
+  const [pollTick, setPollTick] = useState(0)
+
+  const path = todayOnly
+    ? `history?live=true&start=${encodeURIComponent(system.today)}&end=${encodeURIComponent(system.today)}&limit=50`
+    : 'history?live=true&limit=50'
+
+  const { value, busy, error } = useQuery<LivePage>(path, revision + pollTick, !paused)
   const data = paused ?? value
   const activeDevices = system.devices.filter(d => !d.retired && d.enabled)
   const seen = useRef<Set<string> | null>(null)
   const [arrivalId, setArrivalId] = useState<string | null>(null)
+  const [freshIds, setFreshIds] = useState<string[]>([])
+
+  const rows = useMemo(() => {
+    const list = data?.rows ?? []
+    const picked = new Set<string>()
+    return list.filter(row => {
+      if (picked.has(row.member)) return false
+      picked.add(row.member)
+      return true
+    })
+  }, [data?.rows])
 
   useEffect(() => {
-    if (paused || !value?.rows.length) return
-    const current = new Set(value.rows.map(row => row.id))
+    if (paused) return
+    const timer = window.setInterval(() => setPollTick(t => t + 1), 3000)
+    return () => window.clearInterval(timer)
+  }, [paused])
+
+  useEffect(() => {
+    seen.current = null
+    setArrivalId(null)
+    setFreshIds([])
+  }, [path])
+
+  useEffect(() => {
+    if (paused || !value) return
+    const current = new Set(rows.map(row => row.id))
     if (seen.current) {
-      const latest = value.rows.find(row => !seen.current?.has(row.id))
-      if (latest) setArrivalId(latest.id)
+      const fresh = rows.filter(row => !seen.current?.has(row.id))
+      if (fresh.length) {
+        setArrivalId(fresh[0].id)
+        setFreshIds(fresh.map(row => row.id))
+      }
     }
     seen.current = current
-  }, [value, paused])
+  }, [rows, value, paused])
 
   useEffect(() => {
     if (!arrivalId) return
-    const timeout = window.setTimeout(() => setArrivalId(null), 7000)
+    const timeout = window.setTimeout(() => {
+      setArrivalId(null)
+      setFreshIds([])
+    }, 7000)
     return () => window.clearTimeout(timeout)
   }, [arrivalId])
 
-  const latest = data?.rows[0]
+  const freshSet = useMemo(() => new Set(freshIds), [freshIds])
+  const latest = (arrivalId && rows.find(r => r.id === arrivalId)) || rows[0]
+  const arriving = !!latest && arrivalId === latest.id
 
   return (
     <div className="live-page">
@@ -49,8 +99,8 @@ export function LiveMonitorPage({ system, revision, connected, timeline }: Props
               {paused
                 ? 'Display paused. Background punch collection continues.'
                 : connected
-                  ? 'Streaming incoming terminal arrivals ordered by receipt time.'
-                  : 'Reconnecting to local event stream…'}
+                  ? `Streaming incoming terminal arrivals (${todayOnly ? system.today : 'all dates'}).`
+                  : 'Polling local stream while reconnecting SSE…'}
             </small>
           </div>
           <span className={connected ? 'ok live-status' : 'muted live-status'}>
@@ -59,21 +109,37 @@ export function LiveMonitorPage({ system, revision, connected, timeline }: Props
         </div>
 
         <div className="arrival-stage" aria-live="polite" aria-atomic="true">
-          <div className="arrival-visual" key={latest?.id || 'waiting'}>
+          <div key={arriving ? arrivalId : 'resting'} className={`arrival-visual${arriving ? ' arrival-enter' : ''}`}>
             <span className="arrival-orbit arrival-orbit-one" />
             <span className="arrival-orbit arrival-orbit-two" />
-            <span className="arrival-avatar">{latest ? (latest.name || latest.code).slice(0, 2).toUpperCase() : <Fingerprint />}</span>
+            <span className="arrival-avatar">
+              {latest ? (latest.name || latest.code).slice(0, 2).toUpperCase() : <Fingerprint />}
+            </span>
             <span className="arrival-scan" />
           </div>
-          <div className="arrival-content" key={latest?.id || 'empty'}>
-            <span className="arrival-eyebrow"><i /> {arrivalId === latest?.id ? 'New punch received' : 'Most recent punch'}</span>
+          <div key={arriving ? arrivalId : 'resting'} className={`arrival-content${arriving ? ' arrival-enter' : ''}`}>
+            <span className="arrival-eyebrow">
+              <i /> {arriving ? 'New punch received' : 'Most recent punch'}
+            </span>
             <h3>{latest ? latest.name || latest.code : 'Waiting for the next punch'}</h3>
-            <p>{latest ? `${latest.code} · ${latest.department || 'Unassigned'}` : 'Connected devices will send arrivals here as they happen.'}</p>
-            {latest && <div className="arrival-facts">
-              <span><Fingerprint /> {latest.direction || 'Punch recorded'}</span>
-              <span><Clock3 /> {latest.raw}</span>
-              <span><Wifi /> {latest.device}</span>
-            </div>}
+            <p>
+              {latest
+                ? `${latest.code} · ${latest.department || 'Unassigned'}`
+                : 'Connected devices will replace this card automatically as punches arrive.'}
+            </p>
+            {latest && (
+              <div className="arrival-facts">
+                <span>
+                  <ArrowUpDown /> {latest.direction || 'Punch recorded'}
+                </span>
+                <span>
+                  <Clock3 /> {latest.raw}
+                </span>
+                <span>
+                  <ScanLine /> {latest.device}
+                </span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -92,34 +158,76 @@ export function LiveMonitorPage({ system, revision, connected, timeline }: Props
             </div>
           ))}
         </div>
+
         <div className="live-controls">
-          <small>{activeDevices.filter(dev => dev.online).length} of {activeDevices.length} devices online</small>
-          <button type="button" className="plain" disabled={!value} onClick={() => setPaused(paused ? undefined : value)}>
-            {paused ? <><Play /> Resume display</> : <><Pause /> Pause display</>}
-          </button>
+          <small>
+            {activeDevices.filter(dev => dev.online).length} of {activeDevices.length} devices online
+          </small>
+          <div className="tools">
+            <button
+              type="button"
+              className={todayOnly ? '' : 'plain'}
+              onClick={() => {
+                setPaused(undefined)
+                setTodayOnly(true)
+              }}
+            >
+              Today only
+            </button>
+            <button
+              type="button"
+              className={!todayOnly ? '' : 'plain'}
+              onClick={() => {
+                setPaused(undefined)
+                setTodayOnly(false)
+              }}
+            >
+              All arrivals
+            </button>
+            <button
+              type="button"
+              className="plain"
+              disabled={!value}
+              onClick={() => setPaused(paused ? undefined : value)}
+            >
+              {paused ? (
+                <>
+                  <Play /> Resume display
+                </>
+              ) : (
+                <>
+                  <Pause /> Pause display
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </section>
 
       <section className="panel">
         <div className="row">
-          <h2>Latest Arrivals ({data?.rows.length ?? 0})</h2>
+          <h2>Latest Arrivals ({rows.length})</h2>
           <small>Click any employee to open their full audit history</small>
         </div>
 
         {error && <p className="warning" role="alert">{error}</p>}
 
-        {!data?.rows.length && !error && (
+        {!rows.length && !error && (
           <div className="empty">
-            <Radio />
+            <Inbox />
             <h3>{busy ? 'Listening for incoming punches…' : 'No arrivals yet'}</h3>
             <p>New punches from connected attendance terminals will stream here automatically.</p>
           </div>
         )}
 
-        {!!data?.rows.length && (
+        {!!rows.length && (
           <div className="live-feed">
-            {data.rows.map((row, index) => (
-              <article key={row.id} className={`live-card${arrivalId === row.id ? ' just-arrived' : ''}`} style={{ animationDelay: `${Math.min(index, 8) * 45}ms` }}>
+            {rows.map((row, index) => (
+              <article
+                key={row.id}
+                className={`live-card${freshSet.has(row.id) ? ' just-arrived' : ''}`}
+                style={{ animationDelay: `${Math.min(index, 8) * 45}ms` }}
+              >
                 <button
                   type="button"
                   className="person"

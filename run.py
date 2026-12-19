@@ -71,13 +71,37 @@ def main() -> int:
         return check(settings)
 
     import uvicorn
+    from uvicorn.main import STARTUP_FAILURE
     from app.bootstrap import create_app
 
     configure_logging(settings)
     print(f"Eezee dashboard {settings.origin}", flush=True)
-    uvicorn.run(create_app(settings=settings), host=HOST, port=settings.server_port, workers=1,
-                timeout_graceful_shutdown=5, log_config=None, access_log=False, log_level=settings.log_level, proxy_headers=False)
-    return 0
+    app = create_app(settings=settings)
+
+    class _ManagedServer(uvicorn.Server):
+        """Notify streaming endpoints before Uvicorn waits for active tasks to drain."""
+
+        async def shutdown(self, sockets=None) -> None:
+            app.state.shutdown_event.set()
+            await super().shutdown(sockets=sockets)
+
+    uvicorn_config = uvicorn.Config(
+        app,
+        host=HOST,
+        port=settings.server_port,
+        workers=1,
+        timeout_graceful_shutdown=5,
+        log_config=None,
+        access_log=False,
+        log_level=settings.log_level,
+        proxy_headers=False,
+    )
+    server = _ManagedServer(uvicorn_config)
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    return 0 if server.started else STARTUP_FAILURE
 
 
 if __name__ == "__main__":

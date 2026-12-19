@@ -71,18 +71,35 @@ def install_console(api: FastAPI, config):
 
     @api.get("/api/events")
     async def events(request: Request):
+        shutdown_event = getattr(request.app.state, "shutdown_event", None)
+
         async def stream():
             revision = -1
             ticks = 0
-            while not await request.is_disconnected() and not monitor().stop.is_set():
-                value = monitor().revision
-                if revision != value:
-                    revision = value
-                    yield f"data: {value}\n\n"
-                elif ticks % 20 == 0:
-                    yield ": keepalive\n\n"
-                ticks += 1
-                await asyncio.sleep(config.stream_seconds)
+            try:
+                while (
+                    not await request.is_disconnected()
+                    and not monitor().stop.is_set()
+                    and not (shutdown_event is not None and shutdown_event.is_set())
+                ):
+                    value = monitor().revision
+                    if revision != value:
+                        revision = value
+                        yield f"data: {value}\n\n"
+                    elif ticks % 20 == 0:
+                        yield ": keepalive\n\n"
+                    ticks += 1
+                    if shutdown_event is not None:
+                        try:
+                            await asyncio.wait_for(shutdown_event.wait(), timeout=config.stream_seconds)
+                            break
+                        except TimeoutError:
+                            pass
+                    else:
+                        await asyncio.sleep(config.stream_seconds)
+            except asyncio.CancelledError:
+                return
+
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
 
     @api.get("/api/ready")

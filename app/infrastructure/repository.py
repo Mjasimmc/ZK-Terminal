@@ -114,7 +114,7 @@ class Repository:
 
     def _cursor(self, criteria: HistoryFilter, limit: int):
         query = {}
-        if not criteria.live:
+        if criteria.begin is not None and criteria.finish is not None:
             query["occurred_at"] = {"$gte": criteria.begin, "$lt": criteria.finish}
         if criteria.device:
             query["device_id"] = criteria.device
@@ -128,23 +128,40 @@ class Repository:
             op = "$gt" if criteria.ascending else "$lt"
             query["$or"] = [{field: {op: criteria.after}},
                             {field: criteria.after, "_id": {op: criteria.key}}]
-        sort = [(field, order), ("_id", order)]
+            sort = [(field, order), ("_id", order)]
+        elif criteria.live:
+            sort = [("received_at", order), ("occurred_at", order), ("_id", order)]
+        else:
+            sort = [(field, order), ("_id", order)]
         projection = {name: 1 for name in ("device_id", "employee_code", "timestamp_raw",
                                            "occurred_at", "received_at", "raw_punch", "raw_status")}
-        if not (criteria.search or criteria.department):
+        dedupe_live = criteria.live and not (criteria.after and criteria.key)
+        if not dedupe_live and not (criteria.search or criteria.department):
             return self.db.punches.find(query, projection).sort(sort).limit(limit)
 
-        # Keep matching IDs on the server. Limit after filtering, including for sparse pages.
-        person = self._employee_filter(criteria.search, criteria.department)
-        predicates = [{"profile": {"$elemMatch": person}}]
-        if criteria.search and not criteria.department:
-            predicates.append({"employee_code": re.compile(re.escape(criteria.search), re.I)})
-        stages = [
-            {"$match": query}, {"$sort": dict(sort)},
-            {"$lookup": {"from": "employees", "localField": "member",
-                         "foreignField": "_id", "as": "profile"}},
-            {"$match": {"$or": predicates}}, {"$project": projection},
-        ]
+        stages = []
+        if query:
+            stages.append({"$match": query})
+        stages.append({"$sort": dict(sort)})
+        if dedupe_live:
+            # Keep only the latest arrival per enrolled employee on the live feed.
+            stages.extend([
+                {"$group": {"_id": ["$device_id", "$employee_code"], "doc": {"$first": "$$ROOT"}}},
+                {"$replaceRoot": {"newRoot": "$doc"}},
+                {"$sort": dict(sort)},
+            ])
+        if criteria.search or criteria.department:
+            # Keep matching IDs on the server. Limit after filtering, including for sparse pages.
+            person = self._employee_filter(criteria.search, criteria.department)
+            predicates = [{"profile": {"$elemMatch": person}}]
+            if criteria.search and not criteria.department:
+                predicates.append({"employee_code": re.compile(re.escape(criteria.search), re.I)})
+            stages.extend([
+                {"$lookup": {"from": "employees", "localField": "member",
+                             "foreignField": "_id", "as": "profile"}},
+                {"$match": {"$or": predicates}},
+            ])
+        stages.append({"$project": projection})
         if limit:
             stages.append({"$limit": limit})
         return self.db.punches.aggregate(stages)

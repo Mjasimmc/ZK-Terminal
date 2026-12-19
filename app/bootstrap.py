@@ -1,5 +1,6 @@
 """Composition root. Create one storage client for the server lifetime."""
 
+import asyncio
 import logging
 from time import monotonic
 from zoneinfo import ZoneInfo
@@ -33,6 +34,52 @@ def open_history(settings: Settings):
     with open_database(port=settings.mongo_port, name=settings.database,
                        timeout_ms=settings.timeout_ms, pool_size=settings.pool_size) as db:
         yield MongoHistory(db)
+
+
+class _LocalOnlyMiddleware:
+    """Enforce localhost access, local-origin headers, error masking, and slow-request logging."""
+
+    def __init__(self, app, *, slow_ms: int) -> None:
+        self.app = app
+        self.slow_ms = slow_ms
+        self._log = logging.getLogger(__name__)
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope)
+        if request.url.hostname not in {"127.0.0.1", "localhost"}:
+            response = JSONResponse({"detail": "Local access only"}, 403)
+            await response(scope, receive, send)
+            return
+        if request.method not in {"GET", "HEAD"}:
+            if request.headers.get("x-eezee-local") != "1" or request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
+                response = JSONResponse({"detail": "Use the local application"}, 403)
+                await response(scope, receive, send)
+                return
+
+        started = monotonic()
+        response_started = False
+
+        async def tracked_send(message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start" and not response_started:
+                response_started = True
+                elapsed = (monotonic() - started) * 1000
+                if elapsed >= self.slow_ms:
+                    route = scope.get("route")
+                    self._log.warning("Slow request %s %.0f ms", getattr(route, "path", "static"), elapsed)
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tracked_send)
+        except Exception as error:
+            self._log.error("Request failed (%s)", type(error).__name__)
+            if not response_started:
+                response = JSONResponse({"detail": "Local operation failed. Check application logs."}, 500)
+                await response(scope, receive, send)
 
 
 def create_app(records: HistoryReader | None = None, *, settings: Settings | None = None, runtime=None) -> FastAPI:
@@ -75,11 +122,13 @@ def create_app(records: HistoryReader | None = None, *, settings: Settings | Non
                     discovery.start()
                     yield
                 finally:
+                    api.state.shutdown_event.set()
                     discovery.close()
                     service.close()
 
     api = FastAPI(title="Eezee Attendance", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
+    api.state.shutdown_event = asyncio.Event()
     register_routes(api, default_limit=config.recent_limit)
     if records is None:
         from fastapi.exceptions import RequestValidationError
@@ -92,24 +141,7 @@ def create_app(records: HistoryReader | None = None, *, settings: Settings | Non
                 for issue in exc.errors()
             ]}, 422)
 
-        @api.middleware("http")
-        async def local_only(request: Request, call_next):
-            if request.url.hostname not in {"127.0.0.1", "localhost"}:
-                return JSONResponse({"detail": "Local access only"}, 403)
-            if request.method not in {"GET", "HEAD"}:
-                if request.headers.get("x-eezee-local") != "1" or request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
-                    return JSONResponse({"detail": "Use the local application"}, 403)
-            started = monotonic()
-            try:
-                response = await call_next(request)
-            except Exception as error:
-                logging.getLogger(__name__).error("Request failed (%s)", type(error).__name__)
-                return JSONResponse({"detail": "Local operation failed. Check application logs."}, 500)
-            elapsed = (monotonic() - started) * 1000
-            if elapsed >= config.slow_ms:
-                route = request.scope.get("route")
-                logging.getLogger(__name__).warning("Slow request %s %.0f ms", getattr(route, "path", "static"), elapsed)
-            return response
+        api.add_middleware(_LocalOnlyMiddleware, slow_ms=config.slow_ms)
 
         @api.exception_handler(StorageUnavailable)
         @api.exception_handler(PyMongoError)

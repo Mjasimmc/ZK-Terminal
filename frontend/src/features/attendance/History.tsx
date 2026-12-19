@@ -189,7 +189,7 @@ export function History({
             <tbody>
               {data.rows.map(row => (
                 <tr key={row.id}>
-                  <td>
+                  <td data-label="Employee">
                     <button
                       type="button"
                       className="person"
