@@ -383,7 +383,7 @@ export function RegistrationModal({
               checked={verifiedDirection}
               onChange={e => setVerifiedDirection(e.target.checked)}
             />
-            I verified that this device records 0 as IN and 1 as OUT
+            I confirmed this device records IN and OUT correctly
           </label>
         </fieldset>
 

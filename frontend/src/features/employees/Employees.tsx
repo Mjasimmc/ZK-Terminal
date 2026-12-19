@@ -70,9 +70,6 @@ export default function Employees({
         <div className="row">
           <div>
             <h2>Employee Directory &amp; Departments</h2>
-            <small>
-              Local display names and departments override terminal defaults without altering device memory.
-            </small>
           </div>
           <div className="tools">
             <input
@@ -152,7 +149,9 @@ export default function Employees({
                   <strong>{person.name || 'Unnamed'}</strong>
                   <small>ID {person.code}{devName ? ` · ${devName}` : ''}</small>
                 </span>
-                <span>{person.department || 'Unassigned'}</span>
+                {person.department?.trim() && person.department.trim().toLowerCase() !== 'unassigned' && (
+                  <small className="department-badge">{person.department}</small>
+                )}
               </summary>
               <form
                 className="tools"

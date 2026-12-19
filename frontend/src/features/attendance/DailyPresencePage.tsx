@@ -71,38 +71,32 @@ export function DailyPresencePage({ system, revision, timeline, onDiscover }: Pr
 
       <div className="cards">
         <article>
-          <div className="row"><span>Total Enrolled</span><UserCheck /></div>
+          <div className="row"><span>Enrolled</span><UserCheck /></div>
           <strong>{s?.enrolled ?? '—'}</strong>
-          <small>Reporting day {system.today}</small>
         </article>
         <article>
-          <div className="row"><span>Punched Today</span><Clock /></div>
+          <div className="row"><span>Punched today</span><Clock /></div>
           <strong>{s?.present ?? '—'}</strong>
-          <small>{system.timezone}</small>
         </article>
         <article>
-          <div className="row"><span>Currently Inside</span><LogIn /></div>
+          <div className="row"><span>Inside now</span><LogIn /></div>
           <strong>{s?.inside ?? '—'}</strong>
-          <small>Latest verified IN</small>
         </article>
         <article>
-          <div className="row"><span>Not Punched Today</span><UserX /></div>
+          <div className="row"><span>Absent</span><UserX /></div>
           <strong>{s?.absent ?? '—'}</strong>
-          <small>Enrolled with 0 punches</small>
         </article>
       </div>
 
-      <section className="panel">
-        <div className="row">
-          <div>
-            <h2>Employee Daily Presence</h2>
-            <small>First punch, last punch, and live presence per enrolled employee for {system.today}.</small>
-          </div>
-          <div className="tools">
+      <section className="panel presence-panel">
+        <div className="row presence-heading">
+          <div><h2>Presence roster</h2><small>{system.today} · {filtered.length} of {s?.enrolled ?? 0} employees</small></div>
+          <div className="tools presence-tabs" role="group" aria-label="Filter by presence">
             {(['ALL', 'PRESENT', 'INSIDE', 'OUT', 'ABSENT'] as StatusFilter[]).map(tab => (
               <button
                 key={tab}
                 type="button"
+                aria-pressed={statusFilter === tab}
                 className={statusFilter === tab ? '' : 'plain'}
                 onClick={() => setStatusFilter(tab)}
               >
@@ -160,13 +154,11 @@ export function DailyPresencePage({ system, revision, timeline, onDiscover }: Pr
               <thead>
                 <tr>
                   <th>Employee</th>
-                  <th>Department</th>
                   <th>Terminal</th>
-                  <th>First Punch</th>
-                  <th>Last Punch</th>
+                  <th>Punch window</th>
                   <th>Count</th>
                   <th>Status</th>
-                  <th>Timeline</th>
+                  <th>Records</th>
                 </tr>
               </thead>
               <tbody>
@@ -176,25 +168,33 @@ export function DailyPresencePage({ system, revision, timeline, onDiscover }: Pr
                       <button
                         type="button"
                         className="person"
+                        title={row.name || row.code}
                         onClick={() => timeline({ employee: row.id, label: row.name || row.code })}
                       >
-                        <span>{(row.name || row.code).slice(0, 2).toUpperCase()}</span>
-                        <div>{row.name || 'Unnamed'}<small>{row.code}</small></div>
+                        <span className="avatar">{(row.name || row.code).slice(0, 2).toUpperCase()}</span>
+                        <div className="person-details">
+                          {row.department?.trim() && row.department.trim().toLowerCase() !== 'unassigned' && (
+                            <small className="department-badge">{row.department}</small>
+                          )}
+                          <div className="name-line"><span className="employee-name">{row.name || 'Unnamed'}</span><small>{row.code}</small></div>
+                        </div>
                       </button>
                     </td>
-                    <td data-label="Department">{row.department || 'Unassigned'}</td>
-                    <td data-label="Terminal">{row.device}</td>
-                    <td data-label="First punch">{stamp(row.first_at)}</td>
-                    <td data-label="Last punch">{stamp(row.last_at)}</td>
+                    <td data-label="Terminal" className="terminal-cell" title={row.device}>{row.device}</td>
+                    <td data-label="Punch window" className="punch-window">
+                      <span>{stamp(row.first_at)}</span>
+                      <ArrowRight aria-hidden="true" />
+                      <span>{stamp(row.last_at)}</span>
+                    </td>
                     <td data-label="Count">{row.punches}</td>
                     <td data-label="Status">{statusBadge(row)}</td>
-                    <td data-label="Timeline">
+                    <td data-label="Records">
                       <button
                         type="button"
                         className="link"
                         onClick={() => timeline({ employee: row.id, label: row.name || row.code })}
                       >
-                        Records <ArrowRight />
+                        View <ArrowRight />
                       </button>
                     </td>
                   </tr>

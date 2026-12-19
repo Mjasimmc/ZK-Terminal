@@ -14,7 +14,6 @@ import {
 } from 'lucide-react'
 import { useQuery } from '../../services/useQuery'
 import type { Filter, Punch, System } from '../../shared/contracts'
-import { stamp } from '../../shared/time'
 
 type Props = {
   system: System
@@ -207,7 +206,6 @@ export function LiveMonitorPage({ system, revision, connected, timeline }: Props
       <section className="panel">
         <div className="row">
           <h2>Latest Arrivals ({rows.length})</h2>
-          <small>Click any employee to open their full audit history</small>
         </div>
 
         {error && <p className="warning" role="alert">{error}</p>}
@@ -236,13 +234,14 @@ export function LiveMonitorPage({ system, revision, connected, timeline }: Props
                   <span>{(row.name || row.code).slice(0, 2).toUpperCase()}</span>
                   <div>
                     <strong>{row.name || 'Unnamed'}</strong>
-                    <small>{row.code} · {row.department || 'Unassigned'}</small>
+                    {row.department?.trim() && row.department.trim().toLowerCase() !== 'unassigned' && (
+                      <small className="department-badge">{row.department}</small>
+                    )}
+                    <small>{row.code}</small>
                   </div>
                 </button>
                 <div className="live-meta">
                   <span>Device: <strong>{row.device}</strong></span>
-                  <span>Punched: <strong>{row.raw}</strong></span>
-                  <span>Received: <strong>{stamp(row.received)}</strong></span>
                 </div>
                 <div className="tools">
                   <span className={row.direction ? 'ok' : 'muted'}>

@@ -6,10 +6,10 @@ from tempfile import TemporaryFile
 
 import xlsxwriter
 
-FIELDS = ("code", "name", "department", "device", "raw", "at", "punch", "status", "direction",
+FIELDS = ("code", "name", "department", "device", "raw", "at", "direction",
           "correction", "reason", "id")
-TITLES = ("Employee ID", "Name", "Department", "Device", "Original time", "UTC time", "Punch",
-          "Status", "Verified direction", "Local correction (UTC)", "Reason", "Event ID")
+TITLES = ("Employee ID", "Name", "Department", "Device", "Original time", "UTC time",
+          "Verified direction", "Local correction (UTC)", "Reason", "Event ID")
 
 
 def _csv(rows):

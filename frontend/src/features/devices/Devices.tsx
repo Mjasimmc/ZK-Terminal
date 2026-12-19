@@ -128,7 +128,7 @@ function DeviceForm({
         </label>
         <label className="check">
           <input type="checkbox" name="verified" defaultChecked={current.verified_direction} />
-          I verified that this device records 0 as IN and 1 as OUT
+          I confirmed this device records IN and OUT correctly
         </label>
       </fieldset>
       {message && <p role="status">{message}</p>}
@@ -295,7 +295,6 @@ export default function Devices({ system, revision, refresh, onDiscover }: Props
         <div className="row">
           <div>
             <h2>Registered Attendance Fleet ({devices.length})</h2>
-            <small>Manage active terminal connections, sync schedules, tenant ownership, and backups.</small>
           </div>
           <div className="tools">
             <button onClick={onDiscover}>
@@ -353,7 +352,7 @@ export default function Devices({ system, revision, refresh, onDiscover }: Props
                 ['Last contact', stamp(d.communication)],
                 ['Last stored', stamp(d.last_sync?.finished)],
                 ['Records / capacity', `${d.info?.records ?? '—'} / ${d.info?.capacity || '—'}`],
-                ['Direction', d.verified_direction ? 'Verified 0 / 1' : 'Unknown'],
+                ['Direction', d.verified_direction ? 'Verified' : 'Unknown'],
               ].map(([label, value]) => (
                 <div key={label}>
                   <dt>{label}</dt>

@@ -63,7 +63,6 @@ export function History({
     start: system.today,
     end: system.today,
     device: '',
-    punch: '',
     department: '',
     order: 'desc',
   })
@@ -72,7 +71,6 @@ export function History({
   const term = useSearch(search)
   const department = useSearch(params.department)
   const query = new URLSearchParams({ ...params, department, search: term })
-  if (!params.punch) query.delete('punch')
   if (filter.employee) query.set('employee', filter.employee)
   const base = 'history?' + query
   const path = base + '&limit=50' + (stack.at(-1) || '')
@@ -88,7 +86,6 @@ export function History({
       <div className="row">
         <div>
           <h2>{filter.label ? `${filter.label} · Attendance Records` : 'Attendance Audit Log'}</h2>
-          <small>Original device timestamps, raw punch codes, local audit corrections, and exports.</small>
         </div>
         <div className="tools">
           {filter.employee && (
@@ -145,15 +142,6 @@ export function History({
           </select>
         </label>
         <label>
-          Raw punch code
-          <input
-            type="number"
-            placeholder="Any"
-            value={params.punch}
-            onChange={e => change('punch', e.target.value)}
-          />
-        </label>
-        <label>
           Time order
           <select value={params.order} onChange={e => change('order', e.target.value)}>
             <option value="desc">Newest first</option>
@@ -178,11 +166,9 @@ export function History({
             <thead>
               <tr>
                 <th>Employee</th>
-                <th>Department</th>
                 <th>Original device time</th>
                 <th>Device</th>
                 <th>Event</th>
-                <th>Codes P / S</th>
                 <th>Local correction</th>
               </tr>
             </thead>
@@ -193,23 +179,22 @@ export function History({
                     <button
                       type="button"
                       className="person"
+                      title={row.name || row.code}
                       onClick={() => timeline({ employee: row.member, label: row.name || row.code })}
                     >
-                      <span>{(row.name || row.code).slice(0, 2).toUpperCase()}</span>
-                      <div>
-                        {row.name || 'Unknown'}
-                        <small>{row.code}</small>
+                      <span className="avatar">{(row.name || row.code).slice(0, 2).toUpperCase()}</span>
+                      <div className="person-details">
+                        {row.department?.trim() && row.department.trim().toLowerCase() !== 'unassigned' && (
+                          <small className="department-badge">{row.department}</small>
+                        )}
+                        <div className="name-line"><span className="employee-name">{row.name || 'Unknown'}</span><small>{row.code}</small></div>
                       </div>
                     </button>
                   </td>
-                  <td data-label="Department">{row.department || 'Unassigned'}</td>
                   <td data-label="Original time">{row.raw}</td>
                   <td data-label="Device">{row.device}</td>
                   <td data-label="Event">
                     <span className={row.direction ? 'ok' : 'muted'}>{row.direction || 'Punch'}</span>
-                  </td>
-                  <td data-label="Codes P / S">
-                    {row.punch ?? '—'} / {row.status ?? '—'}
                   </td>
                   <td data-label="Local correction">
                     <Correction p={row} refresh={refresh} />
