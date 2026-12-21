@@ -63,6 +63,14 @@ class Correction(Form):
     operator: str = Field(min_length=1, max_length=80)
 
 
+class DailyNoteForm(Form):
+    date: date
+    member: str = Field(min_length=1, max_length=160)
+    attendance_status: Literal["Present", "Permission", "Half Present", "Leave", "WFH", "Absent"]
+    working_hour_status: str = Field(default="", max_length=60)
+    remarks: str = Field(default="", max_length=300)
+
+
 def install_console(api: FastAPI, config):
     tz = ZoneInfo(config.timezone)
 
@@ -125,6 +133,42 @@ def install_console(api: FastAPI, config):
     @api.get("/api/today-presence")
     def today_presence():
         return api.state.reporting.presence(monitor().devices())
+
+    @api.get("/api/daily-report")
+    def daily_report(
+        report_date: date | None = Query(None, alias="date"),
+        department: str = Query("", max_length=80),
+        search: str = Query("", max_length=80),
+        device: str = "",
+        export: Literal["xlsx"] | None = None,
+    ):
+        try:
+            report = api.state.reporting.daily_report(
+                monitor().devices(),
+                report_date=report_date,
+                department=department,
+                search=search,
+                device=device,
+            )
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        if export == "xlsx":
+            return api.state.export_daily(report)
+        return report
+
+    @api.post("/api/local/daily-note")
+    def save_daily_note(form: DailyNoteForm):
+        matched = monitor().repo.save_daily_note(
+            form.date.isoformat(),
+            form.member,
+            form.attendance_status,
+            form.working_hour_status,
+            form.remarks,
+        )
+        if not matched:
+            raise HTTPException(404, "Employee not found")
+        monitor().notify()
+        return {"ok": True}
 
     @api.get("/api/departments")
     def departments():

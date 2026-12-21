@@ -8,6 +8,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 from bson import BSON, decode_file_iter
 
 COLLECTIONS = ("punches", "employees", "punch_adjustments", "sync_runs")
+OPTIONAL_COLLECTIONS = ("daily_notes",)
 
 
 def create(repo, directory, retention_days, devices=()):
@@ -17,7 +18,7 @@ def create(repo, directory, retention_days, devices=()):
     manifest = {}
     # All local MongoDB writers use the same lock. The device journal stays active.
     with repo.write_lock, ZipFile(temporary, "w", ZIP_DEFLATED, allowZip64=True) as archive:
-        for collection in COLLECTIONS:
+        for collection in (*COLLECTIONS, *OPTIONAL_COLLECTIONS):
             count = 0
             digest = sha256()
             with archive.open(collection + ".bson", "w", force_zip64=True) as out:
@@ -54,6 +55,15 @@ def verify(path):
                     digest.update(data)
             if digest.hexdigest() != manifest[collection][1]:
                 raise ValueError("Backup verification failed")
+        for collection in OPTIONAL_COLLECTIONS:
+            if collection not in manifest:
+                continue
+            digest = sha256()
+            with archive.open(collection + ".bson") as source:
+                while data := source.read(65536):
+                    digest.update(data)
+            if digest.hexdigest() != manifest[collection][1]:
+                raise ValueError("Backup verification failed")
     return manifest
 
 
@@ -63,7 +73,7 @@ def restore(path, db):
         raise ValueError("Restore target must be empty")
     manifest = verify(path)
     with ZipFile(path) as archive:
-        for collection in COLLECTIONS:
+        for collection in (*COLLECTIONS, *(c for c in OPTIONAL_COLLECTIONS if c in manifest)):
             with archive.open(collection + ".bson") as stream:
                 for batch in batched(decode_file_iter(stream), 400):
                     db[collection].insert_many(list(batch))

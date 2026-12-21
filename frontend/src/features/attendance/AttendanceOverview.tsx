@@ -33,6 +33,7 @@ export function AttendanceOverview() {
             <DailyPresencePage
               system={system}
               revision={revision}
+              refresh={refresh}
               timeline={timeline}
               onDiscover={() => navigate('Discover')}
             />

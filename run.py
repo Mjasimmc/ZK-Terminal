@@ -110,9 +110,9 @@ def main() -> int:
     class _ManagedServer(uvicorn.Server):
         """Notify streaming endpoints before Uvicorn waits for active tasks to drain."""
 
-        async def shutdown(self, shutdown_sockets=None) -> None:
+        async def shutdown(self, sockets=None) -> None:
             app.state.shutdown_event.set()
-            await super().shutdown(sockets=shutdown_sockets)
+            await super().shutdown(sockets=sockets)
 
     uvicorn_config = uvicorn.Config(
         app,

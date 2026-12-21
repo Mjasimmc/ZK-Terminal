@@ -1,16 +1,17 @@
 """Append-only imports and bounded local attendance queries."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from itertools import batched
 from collections.abc import Iterator
 from threading import RLock
 import re
+from zoneinfo import ZoneInfo
 
 from pymongo import UpdateOne
 from pymongo.errors import BulkWriteError
 
 from app.application.reporting import HistoryFilter
-from app.domain import IdentityConflict
+from app.domain import DailyNote, IdentityConflict, build_daily_report_row
 from app.infrastructure.mongo import MongoRecords, RECENT_ORDER, prepare_indexes
 
 
@@ -297,6 +298,192 @@ class Repository:
                 "absent": absent,
             },
             "rows": present_rows + absent_rows,
+        }
+
+    def save_daily_note(
+        self,
+        report_date: str,
+        member_key: str,
+        attendance_status: str,
+        working_hour_status: str,
+        remarks: str,
+    ) -> int:
+        with self.write_lock:
+            exists = (
+                self.db.employees.find_one({"_id": member_key}, {"_id": 1})
+                or self.db.punches.find_one({"member": member_key}, {"_id": 1})
+            )
+            if not exists:
+                return 0
+            note_id = f"{report_date}:{member_key}"
+            self.db.daily_notes.update_one(
+                {"_id": note_id},
+                {
+                    "$set": {
+                        "date": report_date,
+                        "member": member_key,
+                        "attendance_status": attendance_status,
+                        "working_hour_status": working_hour_status,
+                        "remarks": remarks,
+                        "updated_at": datetime.now(UTC),
+                    }
+                },
+                upsert=True,
+            )
+            return 1
+
+    def daily_report(
+        self,
+        start: datetime,
+        end: datetime,
+        report_date: date,
+        timezone: ZoneInfo,
+        devices: dict,
+        *,
+        department: str = "",
+        search: str = "",
+        device: str = "",
+        current_time: datetime | None = None,
+    ) -> dict:
+        projection = {
+            "device_id": 1,
+            "employee_code": 1,
+            "occurred_at": 1,
+            "raw_punch": 1,
+        }
+        punch_query: dict = {"occurred_at": {"$gte": start, "$lt": end}}
+        if device:
+            punch_query["device_id"] = device
+
+        punch_docs = {
+            doc["_id"]: doc
+            for doc in self.db.punches.find(punch_query, projection)
+        }
+
+        moved_ids = {
+            item["event_id"]
+            for item in self.db.punch_adjustments.find(
+                {"corrected_at": {"$gte": start, "$lt": end}},
+                {"event_id": 1},
+            )
+            if item.get("event_id") and item["event_id"] not in punch_docs
+        }
+        if moved_ids:
+            extra_query: dict = {"_id": {"$in": list(moved_ids)}}
+            if device:
+                extra_query["device_id"] = device
+            for doc in self.db.punches.find(extra_query, projection):
+                punch_docs[doc["_id"]] = doc
+
+        adjustments = {}
+        if punch_docs:
+            for item in self.db.punch_adjustments.find(
+                {"event_id": {"$in": list(punch_docs)}}
+            ).sort("_id", 1):
+                adjustments[item["event_id"]] = item
+
+        punches_by_member: dict[str, list[tuple[datetime, int | None, str]]] = {}
+        for event_id, doc in punch_docs.items():
+            change = adjustments.get(event_id)
+            effective_at = change["corrected_at"] if change else doc["occurred_at"]
+            if not (start <= effective_at < end):
+                continue
+            key = member(doc["device_id"], doc["employee_code"])
+            punches_by_member.setdefault(key, []).append(
+                (effective_at.astimezone(timezone), doc.get("raw_punch"), str(event_id))
+            )
+
+        emp_query = self._employee_filter(search, department)
+        if device:
+            emp_query["device"] = device
+        employees_by_id = {
+            doc["_id"]: self.employee(doc)
+            for doc in self.db.employees.find(emp_query)
+        }
+
+        missing = [k for k in punches_by_member if k not in employees_by_id]
+        if missing and not department:
+            known_missing = {
+                doc["_id"]
+                for doc in self.db.employees.find({"_id": {"$in": missing}}, {"_id": 1})
+            }
+            for key in missing:
+                if key in known_missing or ":" not in key:
+                    continue
+                dev_id, emp_code = key.split(":", 1)
+                if device and dev_id != device:
+                    continue
+                if search and search.lower() not in emp_code.lower():
+                    continue
+                employees_by_id[key] = {
+                    "id": key,
+                    "name": "",
+                    "department": "",
+                    "code": emp_code,
+                    "device": dev_id,
+                }
+
+        notes_by_member: dict[str, DailyNote] = {}
+        for note_doc in self.db.daily_notes.find({"date": report_date.isoformat()}):
+            notes_by_member[note_doc["member"]] = DailyNote(
+                attendance_status=note_doc.get("attendance_status", ""),
+                working_hour_status=note_doc.get("working_hour_status", ""),
+                remarks=note_doc.get("remarks", ""),
+            )
+
+        rows = []
+        for key, emp in employees_by_id.items():
+            dev_id = emp["device"]
+            source = devices.get(dev_id, {})
+            device_name = source.get("name", dev_id)
+            verified = bool(source.get("verified_direction"))
+            raw_list = punches_by_member.get(key, [])
+            raw_list.sort(key=lambda item: (item[0], item[2]))
+            ordered_punches = [(moment, punch_code) for moment, punch_code, _ in raw_list]
+            rows.append(
+                build_daily_report_row(
+                    member_id=key,
+                    report_date=report_date,
+                    code=emp["code"],
+                    employee_name=emp["name"],
+                    department=emp["department"],
+                    device_id=dev_id,
+                    device_name=device_name,
+                    punches=ordered_punches,
+                    verified_direction=verified,
+                    note=notes_by_member.get(key),
+                    current_time=current_time,
+                )
+            )
+
+        rows.sort(key=lambda r: (r["employee"].lower(), r["code"].lower(), r["id"]))
+        for idx, row in enumerate(rows, start=1):
+            row["sno"] = idx
+
+        total = len(rows)
+        meets = sum(1 for r in rows if r["band"] == "meets")
+        needs_attention = sum(1 for r in rows if r["band"] == "needs_attention")
+        exceeds = sum(1 for r in rows if r["band"] == "exceeds")
+        complete = sum(1 for r in rows if r["punch_status"] == "Complete")
+        punched = sum(1 for r in rows if r["punch_count"] > 0)
+        in_now = sum(1 for r in rows if r["is_in"])
+
+        return {
+            "date": report_date.isoformat(),
+            "display_date": report_date.strftime("%d-%m-%Y"),
+            "as_of": current_time.strftime("%H:%M") if current_time is not None else None,
+            "summary": {
+                "total": total,
+                "punched": punched,
+                "in_now": in_now,
+                "absent": total - punched,
+                "meets": meets,
+                "needs_attention": needs_attention,
+                "exceeds": exceeds,
+                "complete": complete,
+                "incomplete": total - complete,
+            },
+            "rows": rows,
         }
 
     def append_adjustment(self, correction):

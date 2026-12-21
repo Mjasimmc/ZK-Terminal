@@ -26,6 +26,19 @@ class Reports(Protocol):
     def rows(self, criteria: HistoryFilter, devices: dict, limit: int) -> Iterator[dict]: ...
     def totals(self, start: datetime, devices: dict) -> dict: ...
     def daily_presence(self, start: datetime, devices: dict) -> dict: ...
+    def daily_report(
+        self,
+        start: datetime,
+        end: datetime,
+        report_date: date,
+        timezone: ZoneInfo,
+        devices: dict,
+        *,
+        department: str = "",
+        search: str = "",
+        device: str = "",
+        current_time: datetime | None = None,
+    ) -> dict: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +53,34 @@ class Reporting:
     def presence(self, devices: dict) -> dict:
         day = datetime.now(self.timezone).date()
         return self.records.daily_presence(datetime.combine(day, time.min, self.timezone), devices)
+
+    def daily_report(
+        self,
+        devices: dict,
+        *,
+        report_date: date | None = None,
+        department: str = "",
+        search: str = "",
+        device: str = "",
+    ) -> dict:
+        now = datetime.now(self.timezone)
+        day = report_date or now.date()
+        if day == date.max or day.year < 1900:
+            raise ValueError("Invalid report date")
+        start = datetime.combine(day, time.min, self.timezone)
+        end = datetime.combine(day + timedelta(days=1), time.min, self.timezone)
+        current_time = now if day == now.date() else None
+        return self.records.daily_report(
+            start,
+            end,
+            day,
+            self.timezone,
+            devices,
+            department=department.strip(),
+            search=search.strip(),
+            device=device,
+            current_time=current_time,
+        )
 
     def history(self, devices: dict, *, start: date | None, end: date | None,
                 device: str, search: str, department: str, punch: int | None, employee: str,

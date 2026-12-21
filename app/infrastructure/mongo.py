@@ -54,6 +54,7 @@ INDEX_VERSIONS = {
     },
     2: {"employees": [[("device", 1), ("_id", 1)]]},
     3: {"punches": [[("received_at", -1), ("occurred_at", -1), ("_id", -1)]]},
+    4: {"daily_notes": [[("date", 1), ("member", 1)]]},
 }
 
 

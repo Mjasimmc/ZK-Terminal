@@ -11,7 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pymongo.errors import PyMongoError
 from app.api.console import install_console
-from app.infrastructure.export import export_stream
+from app.infrastructure.export import export_daily_report_xlsx, export_stream
 from app.infrastructure.monitor import Monitor, ownership
 from fastapi.staticfiles import StaticFiles
 
@@ -156,7 +156,15 @@ def create_app(records: HistoryReader | None = None, *, settings: Settings | Non
                 "Content-Disposition": f'attachment; filename="attendance.{kind}"',
             })
 
+        def download_daily(report):
+            content = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            filename = f'attendance-daily-{report["date"]}.xlsx'
+            return StreamingResponse(export_daily_report_xlsx(report), media_type=content, headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+            })
+
         api.state.export = download
+        api.state.export_daily = download_daily
         install_console(api, config)
         install_discovery_routes(api)
     if (DIST / "index.html").is_file():

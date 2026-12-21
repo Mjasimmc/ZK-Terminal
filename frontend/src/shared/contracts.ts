@@ -25,6 +25,25 @@ export type PresenceResponse = {
   summary: { enrolled: number; present: number; inside: number; outside: number; absent: number }
   rows: PresenceRow[]
 }
+export type DailyReportRow = {
+  id: string; sno: number; date: string; iso_date: string; code: string; employee: string
+  department: string; device_id: string; device: string
+  punch_in: string; punch_out: string; gross_duration: string; break_duration: string
+  surplus: string; shortfall: string; net_duration: string
+  working_hour_status: string; attendance_status: string; remarks: string
+  punch_status: 'Complete' | 'Incomplete'; is_in: boolean
+  band: 'meets' | 'needs_attention' | 'exceeds'
+  punch_count: number; working_hour_override: string
+}
+export type DailyReportResponse = {
+  date: string; display_date: string; as_of: string | null
+  summary: {
+    total: number; punched: number; in_now: number; absent: number
+    meets: number; needs_attention: number; exceeds: number
+    complete: number; incomplete: number
+  }
+  rows: DailyReportRow[]
+}
 export type RegisteredDevice = Device & {
   tenant_id?: string | null; tenant_name?: string; location?: string
   manufacturer?: string; model?: string | null; mac_address?: string | null
