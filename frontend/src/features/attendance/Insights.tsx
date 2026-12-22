@@ -19,14 +19,20 @@ export function Ring({list,value,label}: {list:[string,number][];value:string;la
   </div>
 }
 
-export function ActivityChart({rows,timezone,bars=false}:{rows:Punch[];timezone:string;bars?:boolean}) {
+export function ActivityChart({rows,hourly,timezone,bars=false}:{rows?:Punch[];hourly?:number[];timezone:string;bars?:boolean}) {
   const id = useId()
-  const format = new Intl.DateTimeFormat('en-GB',{timeZone:timezone,hour:'2-digit',hourCycle:'h23'})
   const counts = Array<number>(bars?6:12).fill(0)
   const step = 24/counts.length
-  for (const row of rows) {
-    const hour = Number(format.format(new Date(row.at)))
-    counts[Math.floor(hour/step)]++
+  if (hourly && hourly.length === 24) {
+    for (let hour = 0; hour < 24; hour++) {
+      counts[Math.floor(hour/step)] += hourly[hour] ?? 0
+    }
+  } else if (rows) {
+    const format = new Intl.DateTimeFormat('en-GB',{timeZone:timezone,hour:'2-digit',hourCycle:'h23'})
+    for (const row of rows) {
+      const hour = Number(format.format(new Date(row.at)))
+      counts[Math.floor(hour/step)]++
+    }
   }
   const peak = Math.max(1,...counts)
   const labels = counts.map((_,i)=>String(i*step).padStart(2,'0'))

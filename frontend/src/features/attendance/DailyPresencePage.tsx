@@ -35,7 +35,11 @@ type Props = {
 
 type ViewMode = 'presence' | 'report'
 type StatusFilter = 'ALL' | 'PRESENT' | 'INSIDE' | 'OUT' | 'ABSENT'
-type BandFilter = 'ALL' | 'in_now' | 'meets' | 'needs_attention' | 'exceeds' | 'incomplete'
+type BandFilter = 'ALL' | 'in_now' | 'missed_out' | 'meets' | 'needs_attention' | 'exceeds' | 'incomplete'
+
+const isBlank = (v: string) => !v || v === '-' || v === '—'
+const blank = (v: string) => (isBlank(v) ? '—' : v)
+const isZero = (v: string) => v === '0:00' || v === '00:00' || isBlank(v)
 
 export function DailyPresencePage({ system, revision, refresh, timeline, onDiscover }: Props) {
   const [viewMode, setViewMode] = useState<ViewMode>('presence')
@@ -49,6 +53,7 @@ export function DailyPresencePage({ system, revision, refresh, timeline, onDisco
   const term = useSearch(search)
 
   const { value, busy, error } = useQuery<PresenceResponse>('today-presence', revision)
+  const { value: departmentOptions } = useQuery<string[]>('departments', revision)
   const reportParams = new URLSearchParams({
     date: reportDate,
     department,
@@ -63,13 +68,15 @@ export function DailyPresencePage({ system, revision, refresh, timeline, onDisco
   const enabledDevices = system.devices.filter(d => !d.retired && d.enabled)
 
   const departments = useMemo(() => {
-    const set = new Set<string>()
-    const sourceRows = viewMode === 'report' ? (reportQuery.value?.rows ?? []) : (value?.rows ?? [])
-    for (const row of sourceRows) {
+    const set = new Set<string>(departmentOptions ?? [])
+    for (const row of value?.rows ?? []) {
+      if (row.department) set.add(row.department)
+    }
+    for (const row of reportQuery.value?.rows ?? []) {
       if (row.department) set.add(row.department)
     }
     return [...set].sort((a, b) => a.localeCompare(b))
-  }, [value?.rows, reportQuery.value?.rows, viewMode])
+  }, [departmentOptions, value?.rows, reportQuery.value?.rows])
 
   const filteredPresence = useMemo(() => {
     const needle = term.trim().toLowerCase()
@@ -92,6 +99,7 @@ export function DailyPresencePage({ system, revision, refresh, timeline, onDisco
   const filteredReport = useMemo(() => {
     return (reportQuery.value?.rows ?? []).filter(row => {
       if (bandFilter === 'in_now' && !row.is_in) return false
+      if (bandFilter === 'missed_out' && !row.missed_out) return false
       if (bandFilter === 'meets' && row.band !== 'meets') return false
       if (bandFilter === 'needs_attention' && row.band !== 'needs_attention') return false
       if (bandFilter === 'exceeds' && row.band !== 'exceeds') return false
@@ -102,6 +110,8 @@ export function DailyPresencePage({ system, revision, refresh, timeline, onDisco
 
   const s = value?.summary
   const rs = reportQuery.value?.summary
+  const isReportView = viewMode === 'report'
+  const isReportToday = reportQuery.value ? reportQuery.value.as_of !== null : reportDate === system.today
   const exportUrl = apiPath(`daily-report?${reportParams}`) + '&export=xlsx'
 
   function statusBadge(row: PresenceRow) {
@@ -126,19 +136,19 @@ export function DailyPresencePage({ system, revision, refresh, timeline, onDisco
       <div className="cards">
         <article>
           <div className="row"><span>Enrolled</span><UserCheck /></div>
-          <strong>{s?.enrolled ?? '—'}</strong>
+          <strong>{isReportView ? (rs?.total ?? '—') : (s?.enrolled ?? '—')}</strong>
         </article>
         <article>
-          <div className="row"><span>Punched today</span><Clock /></div>
-          <strong>{s?.present ?? '—'}</strong>
+          <div className="row"><span>{isReportView && !isReportToday ? 'Punched' : 'Punched today'}</span><Clock /></div>
+          <strong>{isReportView ? (rs?.punched ?? '—') : (s?.present ?? '—')}</strong>
         </article>
         <article>
-          <div className="row"><span>Inside now</span><LogIn /></div>
-          <strong>{s?.inside ?? '—'}</strong>
+          <div className="row"><span>{isReportView && !isReportToday ? 'Missed out' : 'Inside now'}</span><LogIn /></div>
+          <strong>{isReportView ? (isReportToday ? (rs?.in_now ?? '—') : (rs?.missed_out ?? '—')) : (s?.inside ?? '—')}</strong>
         </article>
         <article>
           <div className="row"><span>Absent</span><UserX /></div>
-          <strong>{s?.absent ?? '—'}</strong>
+          <strong>{isReportView ? (rs?.absent ?? '—') : (s?.absent ?? '—')}</strong>
         </article>
       </div>
 
@@ -209,6 +219,7 @@ export function DailyPresencePage({ system, revision, refresh, timeline, onDisco
               {([
                 ['ALL', `All (${rs?.total ?? 0})`],
                 ['in_now', `In now (${rs?.in_now ?? 0})`],
+                ['missed_out', `Missed Out (${rs?.missed_out ?? 0})`],
                 ['meets', `7:45–8:15 (${rs?.meets ?? 0})`],
                 ['needs_attention', `< 7:45 (${rs?.needs_attention ?? 0})`],
                 ['exceeds', `> 8:15 (${rs?.exceeds ?? 0})`],
@@ -349,65 +360,80 @@ export function DailyPresencePage({ system, revision, refresh, timeline, onDisco
             <table className="daily-report-table">
               <thead>
                 <tr>
-                  <th>S.No</th>
-                  <th>Date</th>
-                  <th>Employee</th>
-                  <th>In</th>
-                  <th>Out</th>
-                  <th>Gross</th>
-                  <th>Break</th>
-                  <th>Surplus</th>
-                  <th>Shortfall</th>
-                  <th>Net</th>
-                  <th>Working Hour Status</th>
-                  <th>Attendance Status</th>
-                  <th>Remarks</th>
-                  <th>Punch Status</th>
-                  <th>Edit</th>
+                  <th className="col-sno">#</th>
+                  <th className="col-date">Date</th>
+                  <th className="col-employee">Employee</th>
+                  <th className="col-time">In</th>
+                  <th className="col-time">Out</th>
+                  <th className="col-num">Gross</th>
+                  <th className="col-num">Break</th>
+                  <th className="col-num">Surplus</th>
+                  <th className="col-num">Shortfall</th>
+                  <th className="col-num">Net</th>
+                  <th>Working Hours</th>
+                  <th>Attendance</th>
+                  <th className="col-remarks">Remarks</th>
+                  <th>Punches</th>
+                  <th className="col-edit">Edit</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredReport.map(row => (
                   <tr key={row.id} className={`band-${row.band}`}>
-                    <td>{row.sno}</td>
-                    <td>{row.date}</td>
-                    <td>
+                    <td className="col-sno">{row.sno}</td>
+                    <td className="col-date">{row.date}</td>
+                    <td className="col-employee">
                       <button
                         type="button"
-                        className="person"
+                        className="report-person"
+                        title={`${row.employee} (${row.code})`}
                         onClick={() => timeline({ employee: row.id, label: row.employee })}
                       >
-                        <div className="person-details">
-                          <div className="name-line">
-                            <span className="employee-name">{row.employee}</span>
-                            <small>{row.code}</small>
-                          </div>
-                        </div>
+                        <span className="employee-name">{row.employee}</span>
+                        <small className="employee-code">{row.code}</small>
                       </button>
                     </td>
-                    <td>{row.punch_in}</td>
-                    <td>{row.is_in ? <span className="ok"><LogIn />In now</span> : row.punch_out}</td>
-                    <td>{row.gross_duration}</td>
-                    <td>{row.break_duration}</td>
-                    <td>{row.surplus}</td>
-                    <td>{row.shortfall}</td>
-                    <td><strong>{row.net_duration}</strong></td>
+                    <td className={`col-time${isBlank(row.punch_in) ? ' is-empty' : ''}`}>{blank(row.punch_in)}</td>
+                    <td className={`col-time${!row.is_in && !row.missed_out && isBlank(row.punch_out) ? ' is-empty' : ''}`}>
+                      {row.is_in ? (
+                        <span className="ok"><LogIn />In now</span>
+                      ) : row.missed_out ? (
+                        <span className="band-pill band-missed_out">Missed out</span>
+                      ) : (
+                        blank(row.punch_out)
+                      )}
+                    </td>
+                    <td className={`col-num${isZero(row.gross_duration) ? ' is-zero' : ''}`}>{row.gross_duration}</td>
+                    <td className={`col-num${isZero(row.break_duration) ? ' is-zero' : ''}`}>{row.break_duration}</td>
+                    <td className={`col-num surplus${isZero(row.surplus) ? ' is-zero' : ''}`}>{row.surplus}</td>
+                    <td className={`col-num shortfall${isZero(row.shortfall) ? ' is-zero' : ''}`}>{row.shortfall}</td>
+                    <td className={`col-num net${isZero(row.net_duration) ? ' is-zero' : ''}`}>{row.net_duration}</td>
                     <td>
-                      <span className={`band-pill band-${row.band}`}>
-                        {row.working_hour_status}
+                      {row.working_hour_status === '-' ? (
+                        <span className="dash">—</span>
+                      ) : (
+                        <span className={`band-pill band-${row.band}`}>
+                          {row.working_hour_status}
+                        </span>
+                      )}
+                    </td>
+                    <td>
+                      <span className={`att-status att-${row.attendance_status.toLowerCase().replace(/[^a-z]+/g, '-')}`}>
+                        {row.attendance_status}
                       </span>
                     </td>
-                    <td>{row.attendance_status}</td>
-                    <td className="remarks-cell" title={row.remarks}>{row.remarks || '—'}</td>
+                    <td className="col-remarks" title={row.remarks}>
+                      {row.remarks ? row.remarks : <span className="dash">—</span>}
+                    </td>
                     <td>
-                      <span className={row.punch_status === 'Complete' ? 'ok' : 'muted'}>
+                      <span className={`punch-pill ${row.punch_status === 'Complete' ? 'complete' : 'incomplete'}`}>
                         {row.punch_status}
                       </span>
                     </td>
-                    <td>
+                    <td className="col-edit">
                       <button
                         type="button"
-                        className="link"
+                        className="link note-btn"
                         onClick={() => {
                           setNotice('')
                           setEditingRow(row)

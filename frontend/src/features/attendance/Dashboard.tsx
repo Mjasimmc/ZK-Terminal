@@ -1,7 +1,7 @@
 ﻿import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Activity, ChevronRight, Database, Fingerprint, House, LayoutDashboard, Search, Settings, Users, Radio, Radar, ScanLine, History, RefreshCw, CalendarCheck, Wifi } from 'lucide-react'
 import { useQuery } from '../../services/useQuery'
-import type { Employee, Punch, System, Totals } from '../../shared/contracts'
+import type { DashboardActivity, Employee, Punch, System, Totals } from '../../shared/contracts'
 import { stamp } from '../../shared/time'
 import { ActivityChart, Ring } from './Insights'
 
@@ -90,9 +90,11 @@ export function Dashboard({page,children,navigate:open,connected,system,error,re
   }
   const matches = tools.filter(([name])=>name.toLowerCase().includes(query.trim().toLowerCase()))
   const totals = useQuery<Totals>('dashboard',revision)
+  const activity = useQuery<DashboardActivity>('dashboard-activity',revision)
   const directory = useQuery<Employee[]>('directory?page=0',revision)
-  const history = useQuery<{rows:Punch[];more:boolean}>('history?limit=100',revision)
+  const history = useQuery<{rows:Punch[];more:boolean}>('history?limit=20',revision)
   const t = totals.value
+  const a = activity.value
   const rows = history.value?.rows
   const devices = system?.devices.filter(d=>d.enabled && !d.retired) ?? []
   const online = devices.filter(d=>d.online).length
@@ -105,19 +107,20 @@ export function Dashboard({page,children,navigate:open,connected,system,error,re
     ['Punches today',t?.punches,'History'],
     ['Inside / out',inside,'Overview']
   ] as const
-  const records = history.value?.more?'Latest 100 today':'Today'
-  const notice = error || totals.error || directory.error || history.error
+  const notice = error || totals.error || activity.error || directory.error || history.error
   const status = connected?'Live updates':'Reconnecting'
   const deviceRing = system ? <Ring value={String(devices.length)} label="Enabled"
     list={[['Online',online],['Offline',offline],['Connecting',devices.length-online-offline]]}/> : <small>Device status unavailable</small>
-  const empty = <small>{history.error?'Records unavailable':history.busy?'Loading records…':'No punches today'}</small>
-  const chart = (bars=false)=>rows && system ? <ActivityChart rows={rows} timezone={system.timezone} bars={bars}/> : empty
+  const empty = <small>{history.error || activity.error?'Records unavailable':(history.busy || activity.busy)?'Loading records…':'No punches today'}</small>
+  const chart = (bars=false)=>(a || rows) && system ? <ActivityChart rows={rows} hourly={a?.hourly} timezone={system.timezone} bars={bars}/> : empty
   const navigation = tools.map(([name,Icon])=>
     <button aria-current={page===name?'page':undefined} title={name} key={name} onClick={()=>navigate(name)}><i><Icon/></i><span>{name}</span></button>)
   const more = (name:Page,label:string)=><button className="more" aria-label={label} title={label} onClick={()=>{animateCard(label);navigate(name)}}><span>{label}</span><ChevronRight/></button>
   const recent = <div className="people">{rows?.length ? rows.slice(0,4).map(row=>
     <div key={row.id}><i><Fingerprint/></i><span>{row.name || row.code}<small>{stamp(row.at)} · {row.device}</small></span></div>) : empty}</div>
-  const directions = rows && <Ring value={String(rows.length)} label="Punches" list={[
+  const directions = a ? <Ring value={String(a.punches)} label="Punches" list={[
+    ['IN',a.directions.in],['OUT',a.directions.out],['Unknown',a.directions.unknown]
+  ]}/> : rows && <Ring value={String(rows.length)} label="Punches" list={[
     ['IN',rows.filter(p=>p.direction==='IN').length],['OUT',rows.filter(p=>p.direction==='OUT').length],
     ['Unknown',rows.filter(p=>!p.direction).length]
   ]}/>
@@ -189,9 +192,11 @@ export function Dashboard({page,children,navigate:open,connected,system,error,re
         <h3>Last contact</h3><small>{stamp(devices.map(d=>d.communication||'').sort().at(-1))}</small>
         {more('Live','View incoming punches')}</section>
       <section className={`module${activeCard==='Review and export records'?' card-activated':''}`}><h2><i><Activity/></i>History</h2>
-        <div className="pair"><div>Today’s punches<b>{t?.punches??'—'}</b></div><div>Corrections<b>{rows?.filter(p=>p.correction).length??'—'}</b></div></div>
+        <div className="pair"><div>Today’s punches<b>{t?.punches??'—'}</b></div><div>Corrections<b>{a?.corrections??rows?.filter(p=>p.correction).length??'—'}</b></div></div>
         <h3>Records by device</h3>
-        <div className="scores">{rows?.length ? [...new Set(rows.map(p=>p.device))].slice(0,4).map(name=>{
+        <div className="scores">{a?.by_device.length ? a.by_device.slice(0,4).map(({device:name,count:n})=>
+          <div key={name}><strong>{name}</strong><span><i style={{width:(a.punches?n/a.punches*100:0)+'%'}}/></span>{n}</div>
+        ) : rows?.length ? [...new Set(rows.map(p=>p.device))].slice(0,4).map(name=>{
           const n = rows.filter(p=>p.device===name).length
           return <div key={name}><strong>{name}</strong><span><i style={{width:n/rows.length*100+'%'}}/></span>{n}</div>
         }):empty}</div>

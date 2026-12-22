@@ -130,6 +130,10 @@ def install_console(api: FastAPI, config):
     def dashboard():
         return api.state.reporting.today(monitor().devices())
 
+    @api.get("/api/dashboard-activity")
+    def dashboard_activity():
+        return api.state.reporting.today_activity(monitor().devices())
+
     @api.get("/api/today-presence")
     def today_presence():
         return api.state.reporting.presence(monitor().devices())

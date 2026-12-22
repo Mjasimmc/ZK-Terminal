@@ -3,16 +3,19 @@
 from datetime import UTC, date, datetime, timedelta
 from itertools import batched
 from collections.abc import Iterator
+import logging
 from threading import RLock
 import re
 from zoneinfo import ZoneInfo
 
 from pymongo import UpdateOne
-from pymongo.errors import BulkWriteError
+from pymongo.errors import BulkWriteError, PyMongoError
 
 from app.application.reporting import HistoryFilter
 from app.domain import DailyNote, IdentityConflict, build_daily_report_row
-from app.infrastructure.mongo import MongoRecords, RECENT_ORDER, prepare_indexes
+from app.infrastructure.mongo import MongoRecords, prepare_indexes
+
+log = logging.getLogger(__name__)
 
 
 def member(device, code):
@@ -30,12 +33,29 @@ class Repository:
     def persist(self, device, kind, data):
         with self.write_lock:
             if kind == "employees":
-                self.db.employees.bulk_write([
-                    UpdateOne({"_id": member(device, code)}, {"$set": {
-                        "machine_name": name, "device": device, "code": code,
-                    }}, upsert=True) for code, name in data
-                ], ordered=False)
+                if not data:
+                    return
+                ops = []
+                for code, name in data:
+                    if not isinstance(code, str) or not code.strip():
+                        continue
+                    clean_name = name if isinstance(name, str) else ""
+                    if clean_name.strip():
+                        update = {"$set": {
+                            "machine_name": clean_name, "device": device, "code": code,
+                        }}
+                    else:
+                        # Preserve any existing non-empty machine_name if the machine returns blank.
+                        update = {
+                            "$set": {"device": device, "code": code},
+                            "$setOnInsert": {"machine_name": ""},
+                        }
+                    ops.append(UpdateOne({"_id": member(device, code)}, update, upsert=True))
+                if ops:
+                    self.db.employees.bulk_write(ops, ordered=False)
             elif kind == "punches":
+                if not data:
+                    return
                 received = datetime.now(UTC)
                 for row in data:
                     row.update(occurred_at=datetime.fromisoformat(row["occurred_at"]),
@@ -64,6 +84,35 @@ class Repository:
                 return {k: v for k, v in run.items() if k not in ("_id", "device")}
             else:
                 raise ValueError("Unknown journal record")
+
+    def device_record_counts(self, device_id: str) -> tuple[int, int]:
+        """Return stored (employees, punches) counts for a device without raising on outage."""
+        try:
+            employees = self.db.employees.count_documents({"device": device_id})
+            punches = self.db.punches.count_documents({"device_id": device_id})
+            return employees, punches
+        except PyMongoError as exc:
+            log.warning("Could not read stored counts for device %s (%s)", device_id, type(exc).__name__)
+            return 0, 0
+
+    def record_sync_audit(
+        self,
+        device_id: str,
+        event_type: str,
+        message: str,
+        details: dict | None = None,
+    ) -> None:
+        """Persist a non-destructive audit log entry for sync warnings or blocked drops."""
+        try:
+            self.db.sync_audit.insert_one({
+                "device": device_id,
+                "event_type": event_type,
+                "message": message,
+                "details": details or {},
+                "recorded_at": datetime.now(UTC),
+            })
+        except PyMongoError as exc:
+            log.warning("Could not write sync audit for device %s (%s)", device_id, type(exc).__name__)
 
     def profile(self, key, name, department):
         with self.write_lock:
@@ -191,42 +240,158 @@ class Repository:
                            correction=change["corrected_at"].isoformat() if change else None,
                            reason=change.get("reason") if change else None)
 
+    def _effective_day_punches(
+        self,
+        start: datetime,
+        end: datetime,
+        *,
+        device: str = "",
+    ) -> list[tuple[dict, datetime, dict | None]]:
+        """Load one day's punches after applying local timestamp adjustments."""
+        projection = {
+            "device_id": 1,
+            "employee_code": 1,
+            "occurred_at": 1,
+            "raw_punch": 1,
+        }
+        punch_query: dict = {"occurred_at": {"$gte": start, "$lt": end}}
+        if device:
+            punch_query["device_id"] = device
+
+        punch_docs = {
+            doc["_id"]: doc
+            for doc in self.db.punches.find(punch_query, projection)
+        }
+
+        moved_ids = {
+            item["event_id"]
+            for item in self.db.punch_adjustments.find(
+                {"corrected_at": {"$gte": start, "$lt": end}},
+                {"event_id": 1},
+            )
+            if item.get("event_id") and item["event_id"] not in punch_docs
+        }
+        if moved_ids:
+            extra_query: dict = {"_id": {"$in": list(moved_ids)}}
+            if device:
+                extra_query["device_id"] = device
+            for doc in self.db.punches.find(extra_query, projection):
+                punch_docs[doc["_id"]] = doc
+
+        adjustments = {}
+        if punch_docs:
+            for item in self.db.punch_adjustments.find(
+                {"event_id": {"$in": list(punch_docs)}}
+            ).sort("_id", 1):
+                adjustments[item["event_id"]] = item
+
+        effective = []
+        for event_id, doc in punch_docs.items():
+            change = adjustments.get(event_id)
+            effective_at = change["corrected_at"] if change else doc["occurred_at"]
+            if start <= effective_at < end:
+                effective.append((doc, effective_at, change))
+        return effective
+
     def totals(self, start, devices):
         # One bounded reporting day. Counts refer to device enrolments until
         # an organisation explicitly maps identities across machines.
-        cursor = self.db.punches.aggregate([
-            {"$match": {"occurred_at": {"$gte": start, "$lt": start + timedelta(days=1)}}},
-            {"$sort": dict(RECENT_ORDER)},
-            {"$group": {"_id": ["$device_id", "$employee_code"], "n": {"$sum": 1},
-                        "last": {"$first": "$raw_punch"}}},
-        ])
+        end = start + timedelta(days=1)
+        grouped: dict[tuple[str, str], list[tuple[datetime, str, int | None]]] = {}
+        for doc, effective_at, _ in self._effective_day_punches(start, end):
+            grouped.setdefault((doc["device_id"], doc["employee_code"]), []).append(
+                (effective_at, str(doc["_id"]), doc.get("raw_punch"))
+            )
+
         people = punches = inside = outside = 0
-        for row in cursor:
+        for (dev_id, _), items in grouped.items():
             people += 1
-            punches += row["n"]
-            if devices.get(row["_id"][0], {}).get("verified_direction"):
-                inside += row.get("last") == 0
-                outside += row.get("last") == 1
-        return dict(employees=self.db.employees.count_documents({}, hint="_id_"), people=people, punches=punches,
-                    inside=inside if people and inside + outside == people else None,
-                    outside=outside if people and inside + outside == people else None)
+            punches += len(items)
+            if devices.get(dev_id, {}).get("verified_direction"):
+                _, _, last_punch = max(items, key=lambda item: (item[0], item[1]))
+                inside += last_punch == 0
+                outside += last_punch == 1
+
+        employees_count = self.db.employees.count_documents({}, hint="_id_")
+        if grouped:
+            punched_keys = [member(dev_id, code) for dev_id, code in grouped]
+            known = {
+                doc["_id"]
+                for doc in self.db.employees.find({"_id": {"$in": punched_keys}}, {"_id": 1})
+            }
+            employees_count += len(set(punched_keys) - known)
+
+        return dict(
+            employees=employees_count,
+            people=people,
+            punches=punches,
+            inside=inside if people and inside + outside == people else None,
+            outside=outside if people and inside + outside == people else None,
+        )
+
+    def dashboard_activity(self, start: datetime, devices: dict) -> dict:
+        """Return full-day punch counts, directions, per-device totals, and hourly buckets."""
+        end = start + timedelta(days=1)
+        tz = start.tzinfo
+        total_punches = 0
+        corrections = 0
+        directions = {"in": 0, "out": 0, "unknown": 0}
+        device_counts: dict[str, int] = {}
+        hourly = [0] * 24
+
+        for doc, effective_at, change in self._effective_day_punches(start, end):
+            total_punches += 1
+            if change is not None:
+                corrections += 1
+            dev_id = doc["device_id"]
+            source = devices.get(dev_id, {})
+            dev_name = source.get("name", dev_id)
+            device_counts[dev_name] = device_counts.get(dev_name, 0) + 1
+            if source.get("verified_direction"):
+                raw_punch = doc.get("raw_punch")
+                if raw_punch == 0:
+                    directions["in"] += 1
+                elif raw_punch == 1:
+                    directions["out"] += 1
+                else:
+                    directions["unknown"] += 1
+            else:
+                directions["unknown"] += 1
+            local_dt = effective_at.astimezone(tz) if tz is not None else effective_at
+            hourly[local_dt.hour] += 1
+
+        return {
+            "punches": total_punches,
+            "corrections": corrections,
+            "directions": directions,
+            "by_device": [
+                {"device": name, "count": count}
+                for name, count in sorted(device_counts.items(), key=lambda item: (-item[1], item[0].lower()))
+            ],
+            "hourly": hourly,
+        }
 
     def daily_presence(self, start, devices):
-        punch_cursor = self.db.punches.aggregate([
-            {"$match": {"occurred_at": {"$gte": start, "$lt": start + timedelta(days=1)}}},
-            {"$sort": {"occurred_at": 1, "_id": 1}},
-            {"$group": {
-                "_id": ["$device_id", "$employee_code"],
-                "first_at": {"$first": "$occurred_at"},
-                "last_at": {"$last": "$occurred_at"},
-                "last_punch": {"$last": "$raw_punch"},
-                "count": {"$sum": 1},
-            }},
-        ])
+        end = start + timedelta(days=1)
+        grouped: dict[str, list[tuple[datetime, str, int | None, str, str]]] = {}
+        for doc, effective_at, _ in self._effective_day_punches(start, end):
+            dev_id = doc["device_id"]
+            code = doc["employee_code"]
+            key = member(dev_id, code)
+            grouped.setdefault(key, []).append(
+                (effective_at, str(doc["_id"]), doc.get("raw_punch"), dev_id, code)
+            )
+
         activity = {}
-        for row in punch_cursor:
-            key = member(row["_id"][0], row["_id"][1])
-            activity[key] = row
+        for key, items in grouped.items():
+            items.sort(key=lambda item: (item[0], item[1]))
+            activity[key] = {
+                "_id": [items[0][3], items[0][4]],
+                "first_at": items[0][0],
+                "last_at": items[-1][0],
+                "last_punch": items[-1][2],
+                "count": len(items),
+            }
 
         employees_by_id = {}
         for emp in self.db.employees.find({}):
@@ -345,52 +510,11 @@ class Repository:
         device: str = "",
         current_time: datetime | None = None,
     ) -> dict:
-        projection = {
-            "device_id": 1,
-            "employee_code": 1,
-            "occurred_at": 1,
-            "raw_punch": 1,
-        }
-        punch_query: dict = {"occurred_at": {"$gte": start, "$lt": end}}
-        if device:
-            punch_query["device_id"] = device
-
-        punch_docs = {
-            doc["_id"]: doc
-            for doc in self.db.punches.find(punch_query, projection)
-        }
-
-        moved_ids = {
-            item["event_id"]
-            for item in self.db.punch_adjustments.find(
-                {"corrected_at": {"$gte": start, "$lt": end}},
-                {"event_id": 1},
-            )
-            if item.get("event_id") and item["event_id"] not in punch_docs
-        }
-        if moved_ids:
-            extra_query: dict = {"_id": {"$in": list(moved_ids)}}
-            if device:
-                extra_query["device_id"] = device
-            for doc in self.db.punches.find(extra_query, projection):
-                punch_docs[doc["_id"]] = doc
-
-        adjustments = {}
-        if punch_docs:
-            for item in self.db.punch_adjustments.find(
-                {"event_id": {"$in": list(punch_docs)}}
-            ).sort("_id", 1):
-                adjustments[item["event_id"]] = item
-
         punches_by_member: dict[str, list[tuple[datetime, int | None, str]]] = {}
-        for event_id, doc in punch_docs.items():
-            change = adjustments.get(event_id)
-            effective_at = change["corrected_at"] if change else doc["occurred_at"]
-            if not (start <= effective_at < end):
-                continue
+        for doc, effective_at, _ in self._effective_day_punches(start, end, device=device):
             key = member(doc["device_id"], doc["employee_code"])
             punches_by_member.setdefault(key, []).append(
-                (effective_at.astimezone(timezone), doc.get("raw_punch"), str(event_id))
+                (effective_at.astimezone(timezone), doc.get("raw_punch"), str(doc["_id"]))
             )
 
         emp_query = self._employee_filter(search, department)
@@ -467,6 +591,7 @@ class Repository:
         complete = sum(1 for r in rows if r["punch_status"] == "Complete")
         punched = sum(1 for r in rows if r["punch_count"] > 0)
         in_now = sum(1 for r in rows if r["is_in"])
+        missed_out = sum(1 for r in rows if r["missed_out"])
 
         return {
             "date": report_date.isoformat(),
@@ -476,6 +601,7 @@ class Repository:
                 "total": total,
                 "punched": punched,
                 "in_now": in_now,
+                "missed_out": missed_out,
                 "absent": total - punched,
                 "meets": meets,
                 "needs_attention": needs_attention,

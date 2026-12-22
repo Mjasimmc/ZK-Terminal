@@ -82,6 +82,7 @@ BAND_COLORS = {
     "meets": "#C8E6C9",
     "needs_attention": "#F7C6CE",
     "exceeds": "#FCE89C",
+    "missed_out": "#E5E7EB",
 }
 
 

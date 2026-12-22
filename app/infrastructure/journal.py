@@ -5,12 +5,15 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from itertools import batched
 import json
+import logging
 from pathlib import Path
 import sqlite3
 from threading import Event
 from uuid import uuid4
 
 import win32crypt
+
+log = logging.getLogger(__name__)
 
 
 def now():
@@ -118,6 +121,8 @@ class Journal:
 
     def stage(self, key, info, directory, punches):
         started = now()
+        if info.get("users", 0) > 0 and not directory:
+            raise ValueError("Incomplete user directory snapshot")
         # Commit independent bounded batches. An interrupted run has no completion
         # marker, so it cannot advance the device checkpoint.
         def append(kind, rows, size):
@@ -150,5 +155,31 @@ class Journal:
     def confirm(self, seq, key, checkpoint=None):
         with self.connection() as db:
             if checkpoint:
-                db.execute("UPDATE devices SET checkpoint=? WHERE id=?", (json.dumps(checkpoint), key))
+                row = db.execute("SELECT checkpoint FROM devices WHERE id=?", (key,)).fetchone()
+                old = json.loads(row[0]) if row and row[0] else None
+                if old and (
+                    (checkpoint.get("records", 0) == 0 and old.get("records", 0) > 0)
+                    or (checkpoint.get("users", 0) == 0 and old.get("users", 0) > 0)
+                ):
+                    log.warning(
+                        "Preserving prior checkpoint for device %s instead of overwriting with empty counts (%s -> %s)",
+                        key,
+                        (old.get("records", 0), old.get("users", 0)),
+                        (checkpoint.get("records", 0), checkpoint.get("users", 0)),
+                    )
+                else:
+                    merged = dict(checkpoint)
+                    if old:
+                        merged["max_records"] = max(
+                            int(old.get("max_records", old.get("records", 0))),
+                            int(checkpoint.get("records", 0)),
+                        )
+                        merged["max_users"] = max(
+                            int(old.get("max_users", old.get("users", 0))),
+                            int(checkpoint.get("users", 0)),
+                        )
+                    else:
+                        merged.setdefault("max_records", int(checkpoint.get("records", 0)))
+                        merged.setdefault("max_users", int(checkpoint.get("users", 0)))
+                    db.execute("UPDATE devices SET checkpoint=? WHERE id=?", (json.dumps(merged), key))
             db.execute("DELETE FROM batches WHERE seq=?", (seq,))

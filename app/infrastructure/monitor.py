@@ -18,6 +18,7 @@ from app.domain import IdentityConflict
 from app.infrastructure import backup, terminal
 from app.infrastructure.journal import Journal, now
 from app.infrastructure.repository import Repository
+from app.infrastructure.sync_guard import evaluate_sync_safety
 
 log = logging.getLogger(__name__)
 
@@ -252,6 +253,66 @@ class Monitor:
                 log.info("Connected device %s", key)
             status = dict(online=True, error="", retry=0, communication=now(), info=info)
             if records is not None:
+                last_sync = device.get("last_sync") or {}
+                old_counts = old.get("counts") or (0, 0)
+                prev_records = max(
+                    int(last_sync.get("max_records", last_sync.get("records", 0))),
+                    int(last_sync.get("records", 0)),
+                    int(old_counts[0]),
+                )
+                prev_users = max(
+                    int(last_sync.get("max_users", last_sync.get("users", 0))),
+                    int(last_sync.get("users", 0)),
+                    int(old_counts[1]),
+                )
+                stored_employees, stored_punches = (
+                    self.repo.device_record_counts(key) if self.prepared else (0, 0)
+                )
+                decision = evaluate_sync_safety(
+                    device_id=key,
+                    info=info,
+                    prev_records=prev_records,
+                    prev_users=prev_users,
+                    stored_punches=stored_punches,
+                    stored_employees=stored_employees,
+                )
+                if not decision.allowed:
+                    log.warning(
+                        "Blocked unsafe sync device=%s reason=%s",
+                        key,
+                        decision.block_reason,
+                    )
+                    if self.prepared:
+                        self.repo.record_sync_audit(
+                            key,
+                            "sync_blocked",
+                            decision.block_reason or "Blocked suspicious sync",
+                            {
+                                "incoming_records": info.get("records", 0),
+                                "incoming_users": info.get("users", 0),
+                                "prev_records": prev_records,
+                                "prev_users": prev_users,
+                                "stored_punches": stored_punches,
+                                "stored_employees": stored_employees,
+                            },
+                        )
+                    status["error"] = decision.block_reason or "Terminal returned incomplete data; existing records preserved."
+                    self._status(key, phase="Monitoring", **status)
+                    return
+                if decision.warnings and self.prepared:
+                    self.repo.record_sync_audit(
+                        key,
+                        "sync_warning",
+                        "; ".join(decision.warnings),
+                        {
+                            "incoming_records": info.get("records", 0),
+                            "incoming_users": info.get("users", 0),
+                            "prev_records": prev_records,
+                            "prev_users": prev_users,
+                            "stored_punches": stored_punches,
+                            "stored_employees": stored_employees,
+                        },
+                    )
                 self._status(key, phase="Importing", **status)
                 self.journal.stage(key, info, *records)
                 status.update(prefix=info.get("prefix"), counts=(info["records"], info["users"]),

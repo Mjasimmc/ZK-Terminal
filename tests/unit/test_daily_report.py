@@ -208,6 +208,207 @@ class DailyReportDomainTests(TestCase):
         self.assertEqual(past_single.gross_minutes, 0)
         self.assertEqual(past_single.net_minutes, 0)
 
+    def test_past_missing_out_and_leading_out_punches(self):
+        # Past date ending in an unclosed IN punch must not treat that IN as punch_out
+        past_open_verified = summarize_punches(
+            [(_t(10, 41), 0), (_t(13, 11), 1), (_t(14, 16), 0), (_t(16, 45), 1), (_t(17, 7), 0)],
+            verified_direction=True,
+            current_time=None,
+        )
+        self.assertTrue(past_open_verified.is_in)
+        self.assertEqual(past_open_verified.punch_in, "10:41")
+        self.assertEqual(past_open_verified.punch_out, "-")
+        self.assertEqual(past_open_verified.gross_minutes, 6 * 60 + 4)
+        self.assertEqual(past_open_verified.break_minutes, 65)
+        self.assertEqual(past_open_verified.net_minutes, 4 * 60 + 59)
+        self.assertEqual(past_open_verified.punch_status, "Incomplete")
+
+        past_open_unverified = summarize_punches(
+            [(_t(10, 41), None), (_t(13, 11), None), (_t(14, 16), None), (_t(16, 45), None), (_t(17, 7), None)],
+            verified_direction=False,
+            current_time=None,
+        )
+        self.assertTrue(past_open_unverified.is_in)
+        self.assertEqual(past_open_unverified.punch_in, "10:41")
+        self.assertEqual(past_open_unverified.punch_out, "-")
+        self.assertEqual(past_open_unverified.gross_minutes, 6 * 60 + 4)
+        self.assertEqual(past_open_unverified.break_minutes, 65)
+        self.assertEqual(past_open_unverified.net_minutes, 4 * 60 + 59)
+        self.assertEqual(past_open_unverified.punch_status, "Incomplete")
+
+        # Leading OUT punch (e.g. midnight checkout) must not become punch_in or inflate break
+        leading_out = summarize_punches(
+            [(_t(0, 11), 1), (_t(11, 27), 0), (_t(14, 6), 1), (_t(14, 46), 0), (_t(15, 13), 1), (_t(15, 14), 0)],
+            verified_direction=True,
+            current_time=_t(20, 0),
+        )
+        self.assertTrue(leading_out.is_in)
+        self.assertEqual(leading_out.punch_in, "11:27")
+        self.assertEqual(leading_out.punch_out, "-")
+        self.assertEqual(leading_out.gross_minutes, 8 * 60 + 33)
+        self.assertEqual(leading_out.break_minutes, 41)
+        self.assertEqual(leading_out.net_minutes, 7 * 60 + 52)
+        self.assertEqual(leading_out.punch_status, "Incomplete")
+
+        only_out = summarize_punches([(_t(17, 33), 1)], verified_direction=True)
+        self.assertFalse(only_out.is_in)
+        self.assertEqual(only_out.punch_in, "-")
+        self.assertEqual(only_out.punch_out, "17:33")
+        self.assertEqual(only_out.gross_minutes, 0)
+        self.assertEqual(only_out.net_minutes, 0)
+        self.assertEqual(only_out.punch_status, "Incomplete")
+
+    def test_past_missed_punch_out_clears_report_calculations(self):
+        # Past date with missed punch-out must show '-' instead of 'In now' or partial shortfall/status
+        past_missed = build_daily_report_row(
+            member_id="d1:87",
+            report_date=date(2026, 12, 16),
+            code="87",
+            employee_name="Mugesh",
+            department="Dev",
+            device_id="d1",
+            device_name="Main",
+            punches=[
+                (_t(9, 52), 0), (_t(11, 33), 1),
+                (_t(11, 40), 0), (_t(13, 53), 1),
+                (_t(14, 55), 0), (_t(16, 31), 1),
+                (_t(16, 45), 0),
+            ],
+            verified_direction=True,
+            current_time=None,
+        )
+        self.assertFalse(past_missed["is_in"])
+        self.assertTrue(past_missed["missed_out"])
+        self.assertEqual(past_missed["punch_in"], "09:52")
+        self.assertEqual(past_missed["punch_out"], "-")
+        self.assertEqual(past_missed["gross_duration"], "-")
+        self.assertEqual(past_missed["break_duration"], "-")
+        self.assertEqual(past_missed["surplus"], "-")
+        self.assertEqual(past_missed["shortfall"], "-")
+        self.assertEqual(past_missed["net_duration"], "-")
+        self.assertEqual(past_missed["working_hour_status"], "-")
+        self.assertEqual(past_missed["band"], "missed_out")
+        self.assertEqual(past_missed["punch_status"], "Incomplete")
+
+        # Today with current_time keeps live in-progress calculation
+        live_today = build_daily_report_row(
+            member_id="d1:87",
+            report_date=date(2026, 12, 16),
+            code="87",
+            employee_name="Mugesh",
+            department="Dev",
+            device_id="d1",
+            device_name="Main",
+            punches=[(_t(9, 52), 0), (_t(11, 33), 1), (_t(11, 40), 0)],
+            verified_direction=True,
+            current_time=_t(15, 0),
+        )
+        self.assertTrue(live_today["is_in"])
+        self.assertFalse(live_today["missed_out"])
+        self.assertEqual(live_today["gross_duration"], "5:08")
+        self.assertEqual(live_today["net_duration"], "5:01")
+        self.assertEqual(live_today["band"], "needs_attention")
+
+    def test_totals_activity_and_presence_apply_adjustments_and_full_counts(self):
+        class FakeCursor(list):
+            def sort(self, field, direction=1):
+                reverse = direction == -1
+                return FakeCursor(sorted(self, key=lambda d: d.get(field), reverse=reverse))
+
+        class FakeCollection:
+            def __init__(self, docs):
+                self.docs = docs
+
+            def count_documents(self, query, **_kwargs):
+                return len(self.find(query))
+
+            def find(self, query=None, _projection=None):
+                query = query or {}
+                out = []
+                for doc in self.docs:
+                    if "$gte" in query.get("occurred_at", {}):
+                        rng = query["occurred_at"]
+                        if not (rng["$gte"] <= doc["occurred_at"] < rng["$lt"]):
+                            continue
+                    if "$gte" in query.get("corrected_at", {}):
+                        rng = query["corrected_at"]
+                        if not (rng["$gte"] <= doc["corrected_at"] < rng["$lt"]):
+                            continue
+                    if "$in" in query.get("_id", {}):
+                        if doc["_id"] not in query["_id"]["$in"]:
+                            continue
+                    if "$in" in query.get("event_id", {}):
+                        if doc["event_id"] not in query["event_id"]["$in"]:
+                            continue
+                    if "device_id" in query and doc.get("device_id") != query["device_id"]:
+                        continue
+                    out.append(dict(doc))
+                return FakeCursor(out)
+
+        # Build 105 punches on Dec 16 (exceeding the old 100-row dashboard history cap)
+        # plus 1 punch on Dec 15 moved into Dec 16 via punch_adjustments,
+        # and 1 punch on Dec 16 moved out to Dec 15 via punch_adjustments.
+        punches = [
+            {
+                "_id": f"e{i:03d}",
+                "device_id": "d1",
+                "employee_code": f"{(i % 5) + 1}",
+                "occurred_at": _t(9 + (i % 8), i % 60, day=16),
+                "raw_punch": i % 2,
+            }
+            for i in range(105)
+        ]
+        punches.append({
+            "_id": "moved_in",
+            "device_id": "d1",
+            "employee_code": "99",
+            "occurred_at": _t(18, 0, day=15),
+            "raw_punch": 0,
+        })
+        punches.append({
+            "_id": "moved_out",
+            "device_id": "d1",
+            "employee_code": "98",
+            "occurred_at": _t(10, 0, day=16),
+            "raw_punch": 0,
+        })
+        adjustments = [
+            {"_id": "a1", "event_id": "moved_in", "corrected_at": _t(10, 30, day=16)},
+            {"_id": "a2", "event_id": "moved_out", "corrected_at": _t(18, 0, day=15)},
+        ]
+        employees = [
+            {"_id": f"d1:{i}", "device": "d1", "code": str(i), "machine_name": f"Emp {i}"}
+            for i in range(1, 6)
+        ]
+        db = SimpleNamespace(
+            punches=FakeCollection(punches),
+            punch_adjustments=FakeCollection(adjustments),
+            employees=FakeCollection(employees),
+            daily_notes=FakeCollection([]),
+        )
+        repo = Repository(db)
+        devices = {"d1": {"id": "d1", "name": "Main", "verified_direction": True}}
+        start = datetime(2026, 12, 16, 0, 0, tzinfo=IST)
+
+        totals = repo.totals(start, devices)
+        # 105 base punches on Dec 16 + moved_in (from Dec 15) = 106 (moved_out excluded);
+        # employees = 5 profiled + unprofiled "99" = 6
+        self.assertEqual(totals["punches"], 106)
+        self.assertEqual(totals["people"], 6)
+        self.assertEqual(totals["employees"], 6)
+
+        activity = repo.dashboard_activity(start, devices)
+        self.assertEqual(activity["punches"], 106)
+        self.assertEqual(activity["corrections"], 1)
+        self.assertEqual(activity["directions"]["in"] + activity["directions"]["out"], 106)
+        self.assertEqual(activity["by_device"], [{"device": "Main", "count": 106}])
+        self.assertEqual(sum(activity["hourly"]), 106)
+
+        presence = repo.daily_presence(start, devices)
+        self.assertEqual(presence["summary"]["enrolled"], 6)
+        self.assertEqual(presence["summary"]["present"], 6)
+        self.assertEqual(sum(r["punches"] for r in presence["rows"]), 106)
+
 
 class DailyReportExcelAndApiTests(IsolatedAsyncioTestCase):
     def test_excel_generation_contains_styled_workbook(self):
@@ -267,6 +468,13 @@ class DailyReportExcelAndApiTests(IsolatedAsyncioTestCase):
             ],
         }
         repo.daily_report.return_value = sample_report
+        repo.dashboard_activity.return_value = {
+            "punches": 120,
+            "corrections": 2,
+            "directions": {"in": 61, "out": 59, "unknown": 0},
+            "by_device": [{"device": "Main", "count": 120}],
+            "hourly": [0] * 24,
+        }
         repo.save_daily_note.return_value = 1
 
         monitor = SimpleNamespace(
@@ -305,6 +513,10 @@ class DailyReportExcelAndApiTests(IsolatedAsyncioTestCase):
         client = await self.enterAsyncContext(AsyncClient(
             transport=ASGITransport(app=app), base_url="http://127.0.0.1"
         ))
+
+        res_activity = await client.get("/api/dashboard-activity")
+        self.assertEqual(res_activity.status_code, 200)
+        self.assertEqual(res_activity.json()["punches"], 120)
 
         res_json = await client.get("/api/daily-report?date=2026-12-16")
         self.assertEqual(res_json.status_code, 200)

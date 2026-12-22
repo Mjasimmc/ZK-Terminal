@@ -310,6 +310,8 @@ def snapshot(device, pin, previous=None):
         if previous == (info["records"], info["users"]):
             return info, None
         directory = users(*session.read(READ_USERS, info["users"], (28, 72)))
+        if info["users"] > 0 and not directory:
+            raise ReadError("Terminal returned empty user directory despite non-zero user count")
         data, width = session.read(READ_LOG, info["records"], (8, 16, 40))
     # Only skip a previously staged prefix when every byte still matches.
     baseline = device.get("prefix") if previous is not None else None

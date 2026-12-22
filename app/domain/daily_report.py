@@ -8,7 +8,7 @@ from typing import Literal
 MIN_EXPECTED_MINUTES = 7 * 60 + 45  # 7:45
 MAX_EXPECTED_MINUTES = 8 * 60 + 15  # 8:15
 
-Band = Literal["meets", "needs_attention", "exceeds"]
+Band = Literal["meets", "needs_attention", "exceeds", "missed_out"]
 PunchStatus = Literal["Complete", "Incomplete"]
 
 ALLOWED_ATTENDANCE_STATUSES = (
@@ -69,7 +69,7 @@ def summarize_punches(
         )
 
     minutes = [dt.hour * 60 + dt.minute for dt, _ in punches]
-    first_dt, first_code = punches[0]
+    first_dt, _ = punches[0]
     last_dt, last_code = punches[-1]
     now_minute: int | None = None
     if current_time is not None and current_time.date() == first_dt.date():
@@ -82,50 +82,78 @@ def summarize_punches(
             and len(punches) % 2 == 0
             and all(code == (idx % 2) for idx, code in enumerate(codes))
         )
-        break_minutes = 0
-        last_out_minute: int | None = None
-        for minute, code in zip(minutes, codes):
-            if code == 1:
-                if last_out_minute is None:
-                    last_out_minute = minute
-            elif code == 0:
-                if last_out_minute is not None:
-                    break_minutes += max(0, minute - last_out_minute)
-                    last_out_minute = None
-            else:
-                last_out_minute = None
-
+        first_in_idx = next((idx for idx, code in enumerate(codes) if code == 0), None)
         is_in = last_code == 0
-        punch_in = "-" if (len(punches) == 1 and first_code == 1) else format_clock(first_dt)
 
-        if is_in and now_minute is not None:
-            punch_out = "-"
-            gross_minutes = max(0, now_minute - minutes[0])
-        elif len(punches) == 1:
-            punch_out = format_clock(last_dt) if first_code == 1 else "-"
+        if first_in_idx is None:
+            punch_in = "-"
+            punch_out = format_clock(last_dt) if last_code == 1 else "-"
             gross_minutes = 0
+            break_minutes = 0
         else:
-            punch_out = format_clock(last_dt)
-            gross_minutes = max(0, minutes[-1] - minutes[0])
+            punch_in = format_clock(punches[first_in_idx][0])
+            last_out_idx = next(
+                (idx for idx in range(len(codes) - 1, first_in_idx, -1) if codes[idx] == 1),
+                None,
+            )
+
+            if is_in and now_minute is not None:
+                punch_out = "-"
+                end_idx = len(punches) - 1
+                end_minute = now_minute
+            elif last_out_idx is not None:
+                punch_out = "-" if is_in else format_clock(punches[last_out_idx][0])
+                end_idx = last_out_idx
+                end_minute = minutes[last_out_idx]
+            else:
+                punch_out = "-"
+                end_idx = first_in_idx
+                end_minute = minutes[first_in_idx]
+
+            break_minutes = 0
+            last_out_minute: int | None = None
+            for minute, code in zip(
+                minutes[first_in_idx : end_idx + 1],
+                codes[first_in_idx : end_idx + 1],
+            ):
+                if code == 1:
+                    if last_out_minute is None:
+                        last_out_minute = minute
+                elif code == 0:
+                    if last_out_minute is not None:
+                        break_minutes += max(0, minute - last_out_minute)
+                        last_out_minute = None
+                else:
+                    last_out_minute = None
+
+            gross_minutes = max(0, end_minute - minutes[first_in_idx])
 
         punch_status: PunchStatus = "Complete" if clean_pairs else "Incomplete"
     else:
         is_in = len(punches) % 2 == 1
         punch_in = format_clock(first_dt)
-        break_minutes = sum(
-            max(0, minutes[idx + 1] - minutes[idx])
-            for idx in range(1, len(minutes) - 1, 2)
-        )
 
         if is_in and now_minute is not None:
             punch_out = "-"
+            end_idx = len(punches) - 1
             gross_minutes = max(0, now_minute - minutes[0])
-        elif len(punches) == 1:
+        elif is_in:
             punch_out = "-"
-            gross_minutes = 0
+            if len(punches) == 1:
+                end_idx = 0
+                gross_minutes = 0
+            else:
+                end_idx = len(punches) - 2
+                gross_minutes = max(0, minutes[end_idx] - minutes[0])
         else:
             punch_out = format_clock(last_dt)
-            gross_minutes = max(0, minutes[-1] - minutes[0])
+            end_idx = len(punches) - 1
+            gross_minutes = max(0, minutes[end_idx] - minutes[0])
+
+        break_minutes = sum(
+            max(0, minutes[idx + 1] - minutes[idx])
+            for idx in range(1, end_idx, 2)
+        )
 
         punch_status = "Complete" if len(punches) % 2 == 0 else "Incomplete"
 
@@ -161,29 +189,48 @@ def build_daily_report_row(
         verified_direction=verified_direction,
         current_time=current_time,
     )
+    is_live_today = current_time is not None and current_time.date() == report_date
+    missed_out = bool(punches) and metrics.is_in and not is_live_today
+    effective_is_in = metrics.is_in and is_live_today
     net = metrics.net_minutes
 
-    if net > MAX_EXPECTED_MINUTES:
-        surplus = net - MAX_EXPECTED_MINUTES
-        shortfall = 0
-        band: Band = "exceeds"
-        default_wh_status = "Exceeds Expectations"
-    elif net >= MIN_EXPECTED_MINUTES:
-        surplus = 0
-        shortfall = 0
-        band = "meets"
-        default_wh_status = "Meets Expectations"
+    if missed_out:
+        band: Band = "missed_out"
+        default_wh_status = "-"
+        gross_text = "-"
+        break_text = "-"
+        surplus_text = "-"
+        shortfall_text = "-"
+        net_text = "-"
     else:
-        surplus = 0
-        shortfall = MIN_EXPECTED_MINUTES - net
-        band = "needs_attention"
-        default_wh_status = "Needs Attention"
+        if net > MAX_EXPECTED_MINUTES:
+            surplus = net - MAX_EXPECTED_MINUTES
+            shortfall = 0
+            band = "exceeds"
+            default_wh_status = "Exceeds Expectations"
+        elif net >= MIN_EXPECTED_MINUTES:
+            surplus = 0
+            shortfall = 0
+            band = "meets"
+            default_wh_status = "Meets Expectations"
+        else:
+            surplus = 0
+            shortfall = MIN_EXPECTED_MINUTES - net
+            band = "needs_attention"
+            default_wh_status = "Needs Attention"
+        gross_text = format_duration(metrics.gross_minutes)
+        break_text = format_duration(metrics.break_minutes)
+        surplus_text = format_duration(surplus)
+        shortfall_text = format_duration(shortfall)
+        net_text = format_duration(net)
 
     default_att_status = "Present" if punches else "Absent"
     att_status = (note.attendance_status.strip() if note and note.attendance_status.strip() else default_att_status)
 
     if note and note.working_hour_status.strip():
         wh_status = note.working_hour_status.strip()
+    elif missed_out:
+        wh_status = "-"
     elif not punches and att_status == "Leave":
         wh_status = "-"
     elif not punches and att_status == "WFH":
@@ -206,16 +253,17 @@ def build_daily_report_row(
         "device": device_name,
         "punch_in": metrics.punch_in,
         "punch_out": metrics.punch_out,
-        "gross_duration": format_duration(metrics.gross_minutes),
-        "break_duration": format_duration(metrics.break_minutes),
-        "surplus": format_duration(surplus),
-        "shortfall": format_duration(shortfall),
-        "net_duration": format_duration(net),
+        "gross_duration": gross_text,
+        "break_duration": break_text,
+        "surplus": surplus_text,
+        "shortfall": shortfall_text,
+        "net_duration": net_text,
         "working_hour_status": wh_status,
         "attendance_status": att_status,
         "remarks": remarks,
         "punch_status": metrics.punch_status,
-        "is_in": metrics.is_in,
+        "is_in": effective_is_in,
+        "missed_out": missed_out,
         "band": band,
         "punch_count": len(punches),
         "working_hour_override": wh_override,
