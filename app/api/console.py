@@ -219,7 +219,7 @@ def install_console(api: FastAPI, config):
     def history(start: date | None = None, end: date | None = None, device: str = "",
                 search: str = Query("", max_length=80), department: str = Query("", max_length=80),
                 employee: str = Query("", max_length=100), punch: int | None = None,
-                order: Literal["asc", "desc"] = "desc", live: bool = False,
+                order: Literal["asc", "desc"] = "desc", live: bool = False, all_dates: bool = False,
                 after: AwareDatetime | None = None, key: str = Query("", pattern="^([a-f0-9]{64})?$"),
                 limit: int = Query(50, ge=1, le=100), export: Literal["csv", "xlsx"] | None = None):
         try:
@@ -227,13 +227,24 @@ def install_console(api: FastAPI, config):
                 monitor().devices(), start=start, end=end, device=device, search=search,
                 department=department, punch=punch, employee=employee, order=order,
                 live=live, after=after, key=key, limit=limit, export=bool(export),
+                all_dates=all_dates,
             )
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
         if export:
             return api.state.export(rows, export)
         items = list(rows)
-        return {"rows": items[:limit], "more": len(items) > limit}
+        counts = api.state.reporting.history_counts(
+            start=start, end=end, device=device, search=search,
+            department=department, punch=punch, employee=employee, order=order,
+            live=live, all_dates=all_dates,
+        )
+        return {
+            "rows": items[:limit],
+            "more": len(items) > limit,
+            "total": counts["total"],
+            "stored_total": counts["stored_total"],
+        }
 
     @api.post("/api/local/connections/{action}")
     def connection(action: Literal["test", "save"], form: Device):

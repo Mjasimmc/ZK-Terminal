@@ -99,6 +99,29 @@ class DailyReportDomainTests(TestCase):
         self.assertEqual(row_exceeds["band"], "exceeds")
 
     def test_leave_wfh_and_incomplete_punches(self):
+        row_absent = build_daily_report_row(
+            member_id="d1:19",
+            report_date=date(2026, 12, 16),
+            code="19",
+            employee_name="Absent Emp",
+            department="",
+            device_id="d1",
+            device_name="Main",
+            punches=[],
+            verified_direction=False,
+        )
+        self.assertEqual(row_absent["punch_in"], "-")
+        self.assertEqual(row_absent["punch_out"], "-")
+        self.assertEqual(row_absent["gross_duration"], "-")
+        self.assertEqual(row_absent["break_duration"], "-")
+        self.assertEqual(row_absent["surplus"], "-")
+        self.assertEqual(row_absent["shortfall"], "-")
+        self.assertEqual(row_absent["net_duration"], "-")
+        self.assertEqual(row_absent["working_hour_status"], "-")
+        self.assertEqual(row_absent["attendance_status"], "Absent")
+        self.assertEqual(row_absent["punch_status"], "-")
+        self.assertEqual(row_absent["band"], "absent")
+
         row_leave = build_daily_report_row(
             member_id="d1:18",
             report_date=date(2026, 12, 16),
@@ -113,10 +136,11 @@ class DailyReportDomainTests(TestCase):
         )
         self.assertEqual(row_leave["punch_in"], "-")
         self.assertEqual(row_leave["punch_out"], "-")
-        self.assertEqual(row_leave["shortfall"], "7:45")
+        self.assertEqual(row_leave["shortfall"], "-")
         self.assertEqual(row_leave["working_hour_status"], "-")
         self.assertEqual(row_leave["attendance_status"], "Leave")
-        self.assertEqual(row_leave["punch_status"], "Incomplete")
+        self.assertEqual(row_leave["punch_status"], "-")
+        self.assertEqual(row_leave["band"], "absent")
 
         row_wfh = build_daily_report_row(
             member_id="d1:21",
@@ -132,7 +156,8 @@ class DailyReportDomainTests(TestCase):
         )
         self.assertEqual(row_wfh["working_hour_status"], "Redmine")
         self.assertEqual(row_wfh["attendance_status"], "WFH")
-        self.assertEqual(row_wfh["punch_status"], "Incomplete")
+        self.assertEqual(row_wfh["punch_status"], "-")
+        self.assertEqual(row_wfh["band"], "absent")
 
         # Odd punch count or unpaired verified direction marks Incomplete
         odd = summarize_punches([(_t(8, 57), 0), (_t(13, 0), 1), (_t(18, 8), 1)], verified_direction=False)
@@ -322,6 +347,17 @@ class DailyReportDomainTests(TestCase):
             def count_documents(self, query, **_kwargs):
                 return len(self.find(query))
 
+            def aggregate(self, stages):
+                if len(stages) == 1 and "$group" in stages[0]:
+                    field = stages[0]["$group"]["_id"].lstrip("$")
+                    counts: dict[str, int] = {}
+                    for doc in self.docs:
+                        key = doc.get(field)
+                        if key:
+                            counts[key] = counts.get(key, 0) + 1
+                    return [{"_id": k, "n": v} for k, v in counts.items()]
+                return []
+
             def find(self, query=None, _projection=None):
                 query = query or {}
                 out = []
@@ -378,7 +414,7 @@ class DailyReportDomainTests(TestCase):
         ]
         employees = [
             {"_id": f"d1:{i}", "device": "d1", "code": str(i), "machine_name": f"Emp {i}"}
-            for i in range(1, 6)
+            for i in range(1, 7)
         ]
         db = SimpleNamespace(
             punches=FakeCollection(punches),
@@ -392,22 +428,47 @@ class DailyReportDomainTests(TestCase):
 
         totals = repo.totals(start, devices)
         # 105 base punches on Dec 16 + moved_in (from Dec 15) = 106 (moved_out excluded);
-        # employees = 5 profiled + unprofiled "99" = 6
+        # employees = 6 profiled (1 absent) + unprofiled "99" = 7
         self.assertEqual(totals["punches"], 106)
         self.assertEqual(totals["people"], 6)
-        self.assertEqual(totals["employees"], 6)
+        self.assertEqual(totals["employees"], 7)
 
         activity = repo.dashboard_activity(start, devices)
         self.assertEqual(activity["punches"], 106)
+        self.assertEqual(activity["stored_punches"], 107)
         self.assertEqual(activity["corrections"], 1)
         self.assertEqual(activity["directions"]["in"] + activity["directions"]["out"], 106)
         self.assertEqual(activity["by_device"], [{"device": "Main", "count": 106}])
         self.assertEqual(sum(activity["hourly"]), 106)
 
+        self.assertEqual(repo.all_device_record_counts(), {"d1": (6, 107)})
+
+        reporting = Reporting(repo, IST)
+        day_counts = reporting.history_counts(
+            start=date(2026, 12, 16), end=date(2026, 12, 16), device="", search="",
+            department="", punch=None, employee="", order="desc", live=False,
+        )
+        self.assertEqual(day_counts, {"total": 106, "stored_total": 107})
+        all_counts = reporting.history_counts(
+            start=None, end=None, device="", search="",
+            department="", punch=None, employee="", order="desc", live=False, all_dates=True,
+        )
+        self.assertEqual(all_counts, {"total": 107, "stored_total": 107})
+
         presence = repo.daily_presence(start, devices)
-        self.assertEqual(presence["summary"]["enrolled"], 6)
+        self.assertEqual(presence["summary"]["enrolled"], 7)
         self.assertEqual(presence["summary"]["present"], 6)
+        self.assertEqual(presence["summary"]["absent"], 1)
         self.assertEqual(sum(r["punches"] for r in presence["rows"]), 106)
+
+        report = repo.daily_report(start, start + (datetime(2026, 12, 17, tzinfo=IST) - datetime(2026, 12, 16, tzinfo=IST)), date(2026, 12, 16), IST, devices)
+        rs = report["summary"]
+        self.assertEqual(rs["total"], 7)
+        self.assertEqual(rs["punched"], 6)
+        self.assertEqual(rs["absent"], 1)
+        self.assertEqual(rs["total_punches"], 106)
+        self.assertEqual(rs["meets"] + rs["needs_attention"] + rs["exceeds"] + rs["missed_out"], 6)
+        self.assertEqual(rs["complete"] + rs["incomplete"], 6)
 
 
 class DailyReportExcelAndApiTests(IsolatedAsyncioTestCase):
@@ -470,11 +531,14 @@ class DailyReportExcelAndApiTests(IsolatedAsyncioTestCase):
         repo.daily_report.return_value = sample_report
         repo.dashboard_activity.return_value = {
             "punches": 120,
+            "stored_punches": 397,
             "corrections": 2,
             "directions": {"in": 61, "out": 59, "unknown": 0},
             "by_device": [{"device": "Main", "count": 120}],
             "hourly": [0] * 24,
         }
+        repo.rows.return_value = iter([])
+        repo.history_counts.return_value = {"total": 120, "stored_total": 397}
         repo.save_daily_note.return_value = 1
 
         monitor = SimpleNamespace(
@@ -517,6 +581,15 @@ class DailyReportExcelAndApiTests(IsolatedAsyncioTestCase):
         res_activity = await client.get("/api/dashboard-activity")
         self.assertEqual(res_activity.status_code, 200)
         self.assertEqual(res_activity.json()["punches"], 120)
+        self.assertEqual(res_activity.json()["stored_punches"], 397)
+
+        res_history = await client.get("/api/history?all_dates=true")
+        self.assertEqual(res_history.status_code, 200)
+        self.assertEqual(res_history.json()["total"], 120)
+        self.assertEqual(res_history.json()["stored_total"], 397)
+        history_criteria = repo.rows.call_args.args[0]
+        self.assertIsNone(history_criteria.begin)
+        self.assertIsNone(history_criteria.finish)
 
         res_json = await client.get("/api/daily-report?date=2026-12-16")
         self.assertEqual(res_json.status_code, 200)

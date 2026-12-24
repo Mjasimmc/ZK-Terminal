@@ -85,6 +85,31 @@ class Repository:
             else:
                 raise ValueError("Unknown journal record")
 
+    def all_device_record_counts(self) -> dict[str, tuple[int, int]]:
+        """Return stored (employees, punches) counts per device ID in constant queries."""
+        try:
+            emp_counts = {
+                row["_id"]: int(row["n"])
+                for row in self.db.employees.aggregate([
+                    {"$group": {"_id": "$device", "n": {"$sum": 1}}},
+                ])
+                if row.get("_id")
+            }
+            punch_counts = {
+                row["_id"]: int(row["n"])
+                for row in self.db.punches.aggregate([
+                    {"$group": {"_id": "$device_id", "n": {"$sum": 1}}},
+                ])
+                if row.get("_id")
+            }
+            return {
+                dev_id: (emp_counts.get(dev_id, 0), punch_counts.get(dev_id, 0))
+                for dev_id in set(emp_counts) | set(punch_counts)
+            }
+        except PyMongoError as exc:
+            log.warning("Could not aggregate stored device counts (%s)", type(exc).__name__)
+            return {}
+
     def device_record_counts(self, device_id: str) -> tuple[int, int]:
         """Return stored (employees, punches) counts for a device without raising on outage."""
         try:
@@ -162,8 +187,9 @@ class Repository:
             return {}
         return clauses[0] if len(clauses) == 1 else {"$and": clauses}
 
-    def _cursor(self, criteria: HistoryFilter, limit: int):
-        query = {}
+    @staticmethod
+    def _history_query(criteria: HistoryFilter, *, include_cursor: bool = True) -> tuple[dict, str, list[tuple[str, int]]]:
+        query: dict = {}
         if criteria.begin is not None and criteria.finish is not None:
             query["occurred_at"] = {"$gte": criteria.begin, "$lt": criteria.finish}
         if criteria.device:
@@ -174,7 +200,7 @@ class Repository:
             query["raw_punch"] = criteria.punch
         field = "received_at" if criteria.live else "occurred_at"
         order = 1 if criteria.ascending else -1
-        if criteria.after and criteria.key:
+        if include_cursor and criteria.after and criteria.key:
             op = "$gt" if criteria.ascending else "$lt"
             query["$or"] = [{field: {op: criteria.after}},
                             {field: criteria.after, "_id": {op: criteria.key}}]
@@ -183,6 +209,21 @@ class Repository:
             sort = [("received_at", order), ("occurred_at", order), ("_id", order)]
         else:
             sort = [(field, order), ("_id", order)]
+        return query, field, sort
+
+    def _employee_lookup_stages(self, criteria: HistoryFilter) -> list[dict]:
+        person = self._employee_filter(criteria.search, criteria.department)
+        predicates = [{"profile": {"$elemMatch": person}}]
+        if criteria.search and not criteria.department:
+            predicates.append({"employee_code": re.compile(re.escape(criteria.search), re.I)})
+        return [
+            {"$lookup": {"from": "employees", "localField": "member",
+                         "foreignField": "_id", "as": "profile"}},
+            {"$match": {"$or": predicates}},
+        ]
+
+    def _cursor(self, criteria: HistoryFilter, limit: int):
+        query, _, sort = self._history_query(criteria, include_cursor=True)
         projection = {name: 1 for name in ("device_id", "employee_code", "timestamp_raw",
                                            "occurred_at", "received_at", "raw_punch", "raw_status")}
         dedupe_live = criteria.live and not (criteria.after and criteria.key)
@@ -202,19 +243,27 @@ class Repository:
             ])
         if criteria.search or criteria.department:
             # Keep matching IDs on the server. Limit after filtering, including for sparse pages.
-            person = self._employee_filter(criteria.search, criteria.department)
-            predicates = [{"profile": {"$elemMatch": person}}]
-            if criteria.search and not criteria.department:
-                predicates.append({"employee_code": re.compile(re.escape(criteria.search), re.I)})
-            stages.extend([
-                {"$lookup": {"from": "employees", "localField": "member",
-                             "foreignField": "_id", "as": "profile"}},
-                {"$match": {"$or": predicates}},
-            ])
+            stages.extend(self._employee_lookup_stages(criteria))
         stages.append({"$project": projection})
         if limit:
             stages.append({"$limit": limit})
         return self.db.punches.aggregate(stages)
+
+    def history_counts(self, criteria: HistoryFilter) -> dict[str, int]:
+        """Return matching punch total (without cursor offset) and total punches stored in DB."""
+        stored_total = self.db.punches.count_documents({}, hint="_id_")
+        query, _, _ = self._history_query(criteria, include_cursor=False)
+        if not (criteria.search or criteria.department):
+            total = self.db.punches.count_documents(query)
+        else:
+            stages = []
+            if query:
+                stages.append({"$match": query})
+            stages.extend(self._employee_lookup_stages(criteria))
+            stages.append({"$count": "n"})
+            first = next(self.db.punches.aggregate(stages), None)
+            total = int(first["n"]) if first else 0
+        return {"total": total, "stored_total": stored_total}
 
     def rows(self, criteria: HistoryFilter, devices: dict, limit: int) -> Iterator[dict]:
         cursor = self._cursor(criteria, limit)
@@ -362,6 +411,7 @@ class Repository:
 
         return {
             "punches": total_punches,
+            "stored_punches": self.db.punches.count_documents({}, hint="_id_"),
             "corrections": corrections,
             "directions": directions,
             "by_device": [
@@ -589,7 +639,9 @@ class Repository:
         needs_attention = sum(1 for r in rows if r["band"] == "needs_attention")
         exceeds = sum(1 for r in rows if r["band"] == "exceeds")
         complete = sum(1 for r in rows if r["punch_status"] == "Complete")
+        incomplete = sum(1 for r in rows if r["punch_status"] == "Incomplete")
         punched = sum(1 for r in rows if r["punch_count"] > 0)
+        total_punches = sum(r["punch_count"] for r in rows)
         in_now = sum(1 for r in rows if r["is_in"])
         missed_out = sum(1 for r in rows if r["missed_out"])
 
@@ -600,6 +652,7 @@ class Repository:
             "summary": {
                 "total": total,
                 "punched": punched,
+                "total_punches": total_punches,
                 "in_now": in_now,
                 "missed_out": missed_out,
                 "absent": total - punched,
@@ -607,7 +660,7 @@ class Repository:
                 "needs_attention": needs_attention,
                 "exceeds": exceeds,
                 "complete": complete,
-                "incomplete": total - complete,
+                "incomplete": incomplete,
             },
             "rows": rows,
         }

@@ -17,6 +17,7 @@ export type Employee = { id: string; name: string; department: string; device: s
 export type Totals = { employees: number; people: number; punches: number; inside: number | null; outside: number | null }
 export type DashboardActivity = {
   punches: number
+  stored_punches?: number
   corrections: number
   directions: { in: number; out: number; unknown: number }
   by_device: { device: string; count: number }[]
@@ -38,14 +39,14 @@ export type DailyReportRow = {
   punch_in: string; punch_out: string; gross_duration: string; break_duration: string
   surplus: string; shortfall: string; net_duration: string
   working_hour_status: string; attendance_status: string; remarks: string
-  punch_status: 'Complete' | 'Incomplete'; is_in: boolean; missed_out: boolean
-  band: 'meets' | 'needs_attention' | 'exceeds' | 'missed_out'
+  punch_status: 'Complete' | 'Incomplete' | '-'; is_in: boolean; missed_out: boolean
+  band: 'meets' | 'needs_attention' | 'exceeds' | 'missed_out' | 'absent'
   punch_count: number; working_hour_override: string
 }
 export type DailyReportResponse = {
   date: string; display_date: string; as_of: string | null
   summary: {
-    total: number; punched: number; in_now: number; missed_out: number; absent: number
+    total: number; punched: number; total_punches: number; in_now: number; missed_out: number; absent: number
     meets: number; needs_attention: number; exceeds: number
     complete: number; incomplete: number
   }
@@ -56,6 +57,7 @@ export type RegisteredDevice = Device & {
   manufacturer?: string; model?: string | null; mac_address?: string | null
   network_interface?: string | null; connection_type?: string
   registered_at?: string | null
+  stored_employees?: number; stored_punches?: number
 }
 
 export type Filter = {employee?: string; label?: string}

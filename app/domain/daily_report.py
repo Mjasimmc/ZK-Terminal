@@ -8,8 +8,8 @@ from typing import Literal
 MIN_EXPECTED_MINUTES = 7 * 60 + 45  # 7:45
 MAX_EXPECTED_MINUTES = 8 * 60 + 15  # 8:15
 
-Band = Literal["meets", "needs_attention", "exceeds", "missed_out"]
-PunchStatus = Literal["Complete", "Incomplete"]
+Band = Literal["meets", "needs_attention", "exceeds", "missed_out", "absent"]
+PunchStatus = Literal["Complete", "Incomplete", "-"]
 
 ALLOWED_ATTENDANCE_STATUSES = (
     "Present",
@@ -64,7 +64,7 @@ def summarize_punches(
             gross_minutes=0,
             break_minutes=0,
             net_minutes=0,
-            punch_status="Incomplete",
+            punch_status="-",
             is_in=False,
         )
 
@@ -194,8 +194,16 @@ def build_daily_report_row(
     effective_is_in = metrics.is_in and is_live_today
     net = metrics.net_minutes
 
-    if missed_out:
-        band: Band = "missed_out"
+    if not punches:
+        band: Band = "absent"
+        default_wh_status = "-"
+        gross_text = "-"
+        break_text = "-"
+        surplus_text = "-"
+        shortfall_text = "-"
+        net_text = "-"
+    elif missed_out:
+        band = "missed_out"
         default_wh_status = "-"
         gross_text = "-"
         break_text = "-"

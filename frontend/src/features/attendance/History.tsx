@@ -6,7 +6,7 @@ import { apiPath } from '../../services/http'
 import { useQuery, useSearch } from '../../services/useQuery'
 import { ReviewModal } from './ReviewModal'
 
-type Page = { rows: Punch[]; more: boolean }
+type Page = { rows: Punch[]; more: boolean; total?: number; stored_total?: number }
 
 export function History({
   system,
@@ -22,18 +22,32 @@ export function History({
     department: '',
     order: 'desc',
   })
+  const [allDates, setAllDates] = useState(false)
   const [search, setSearch] = useState('')
   const [stack, setStack] = useState<string[]>([])
   const [reviewPunch, setReviewPunch] = useState<Punch | null>(null)
   const [notice, setNotice] = useState('')
   const term = useSearch(search)
   const department = useSearch(params.department)
-  const query = new URLSearchParams({ ...params, department, search: term })
+  const queryParams: Record<string, string> = {
+    device: params.device,
+    department,
+    order: params.order,
+    search: term,
+  }
+  if (allDates) {
+    queryParams.all_dates = 'true'
+  } else {
+    queryParams.start = params.start
+    queryParams.end = params.end
+  }
+  const query = new URLSearchParams(queryParams)
   if (filter.employee) query.set('employee', filter.employee)
   const base = 'history?' + query
   const path = base + '&limit=50' + (stack.at(-1) || '')
   const { value: data, busy, error } = useQuery<Page>(path, revision)
   const change = (key: string, value: string) => {
+    if (key === 'start' || key === 'end') setAllDates(false)
     setParams(p => ({ ...p, [key]: value }))
     setStack([])
   }
@@ -44,8 +58,34 @@ export function History({
       <div className="row">
         <div>
           <h2>{filter.label ? `${filter.label} · Attendance Records` : 'Attendance Audit Log'}</h2>
+          {data?.total != null && (
+            <small>
+              {data.rows.length} shown of {data.total} matching · {data.stored_total ?? 0} total stored in DB
+            </small>
+          )}
         </div>
         <div className="tools">
+          <button
+            type="button"
+            className={allDates ? 'plain' : ''}
+            onClick={() => {
+              setAllDates(false)
+              setParams(p => ({ ...p, start: system.today, end: system.today }))
+              setStack([])
+            }}
+          >
+            Today
+          </button>
+          <button
+            type="button"
+            className={allDates ? '' : 'plain'}
+            onClick={() => {
+              setAllDates(true)
+              setStack([])
+            }}
+          >
+            All dates
+          </button>
           {filter.employee && (
             <button type="button" className="link" onClick={() => timeline({})}>
               All employees
@@ -63,11 +103,11 @@ export function History({
       <div className="filters">
         <label>
           From
-          <input type="date" value={params.start} onChange={e => change('start', e.target.value)} />
+          <input type="date" value={allDates ? '' : params.start} onChange={e => change('start', e.target.value)} />
         </label>
         <label>
           Through
-          <input type="date" value={params.end} onChange={e => change('end', e.target.value)} />
+          <input type="date" value={allDates ? '' : params.end} onChange={e => change('end', e.target.value)} />
         </label>
         <label>
           Employee
@@ -181,7 +221,7 @@ export function History({
 
       <div className="row pager">
         <small>
-          Page {stack.length + 1} · Original time · {system.timezone} reporting dates
+          Page {stack.length + 1} · {data?.total ?? 0} matching · {data?.stored_total ?? 0} stored in DB · {system.timezone}
         </small>
         <div className="tools">
           <button

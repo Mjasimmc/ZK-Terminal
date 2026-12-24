@@ -71,10 +71,12 @@ def install_discovery_routes(api: FastAPI) -> None:
         docs = {d["_id"]: d for d in repo.list_registered_devices()}
         monitor = request.app.state.monitor
         live = monitor.devices()
+        stored_counts = monitor.repo.all_device_record_counts()
         result = []
         for dev_id, rt in live.items():
             doc = docs.get(dev_id, {})
             tenant_id = doc.get("tenant_id") or rt.get("tenant_id")
+            stored_employees, stored_punches = stored_counts.get(dev_id, (0, 0))
             result.append({
                 "id": dev_id,
                 "name": rt.get("name") or doc.get("display_name") or rt.get("serial"),
@@ -92,6 +94,8 @@ def install_discovery_routes(api: FastAPI) -> None:
                 "communication": rt.get("communication"),
                 "last_sync": rt.get("last_sync"),
                 "info": rt.get("info"),
+                "stored_employees": stored_employees,
+                "stored_punches": stored_punches,
                 "tenant_id": tenant_id,
                 "tenant_name": tenants.get(tenant_id, "Local Organization") if tenant_id else "Local Organization",
                 "location": doc.get("location") or rt.get("location") or "",

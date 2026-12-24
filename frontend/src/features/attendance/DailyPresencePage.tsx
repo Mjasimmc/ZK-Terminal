@@ -41,6 +41,12 @@ const isBlank = (v: string) => !v || v === '-' || v === '—'
 const blank = (v: string) => (isBlank(v) ? '—' : v)
 const isZero = (v: string) => v === '0:00' || v === '00:00' || isBlank(v)
 
+function shiftIsoDate(iso: string, days: number): string {
+  const [y, m, d] = iso.split('-').map(Number)
+  if (!y || !m || !d) return iso
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10)
+}
+
 export function DailyPresencePage({ system, revision, refresh, timeline, onDiscover }: Props) {
   const [viewMode, setViewMode] = useState<ViewMode>('presence')
   const [reportDate, setReportDate] = useState(system.today)
@@ -103,13 +109,14 @@ export function DailyPresencePage({ system, revision, refresh, timeline, onDisco
       if (bandFilter === 'meets' && row.band !== 'meets') return false
       if (bandFilter === 'needs_attention' && row.band !== 'needs_attention') return false
       if (bandFilter === 'exceeds' && row.band !== 'exceeds') return false
-      if (bandFilter === 'incomplete' && row.punch_status !== 'Incomplete') return false
+      if (bandFilter === 'incomplete' && (row.punch_count === 0 || row.punch_status !== 'Incomplete')) return false
       return true
     })
   }, [reportQuery.value?.rows, bandFilter])
 
   const s = value?.summary
   const rs = reportQuery.value?.summary
+  const yesterdayDate = shiftIsoDate(system.today, -1)
   const isReportView = viewMode === 'report'
   const isReportToday = reportQuery.value ? reportQuery.value.as_of !== null : reportDate === system.today
   const exportUrl = apiPath(`daily-report?${reportParams}`) + '&export=xlsx'
@@ -158,7 +165,7 @@ export function DailyPresencePage({ system, revision, refresh, timeline, onDisco
             <h2>{viewMode === 'report' ? 'Daily Attendance Report' : 'Presence roster'}</h2>
             <small>
               {viewMode === 'report'
-                ? `${reportQuery.value?.display_date ?? reportDate}${reportQuery.value?.as_of ? ` (as of ${reportQuery.value.as_of})` : ''} · ${filteredReport.length} of ${rs?.total ?? 0} employees`
+                ? `${reportQuery.value?.display_date ?? reportDate}${reportQuery.value?.as_of ? ` (as of ${reportQuery.value.as_of})` : ''} · ${filteredReport.length} of ${rs?.total ?? 0} employees · ${rs?.total_punches ?? 0} punches`
                 : `${system.today} · ${filteredPresence.length} of ${s?.enrolled ?? 0} employees`}
             </small>
           </div>
@@ -242,11 +249,27 @@ export function DailyPresencePage({ system, revision, refresh, timeline, onDisco
           {viewMode === 'report' && (
             <label>
               Report date
-              <input
-                type="date"
-                value={reportDate}
-                onChange={e => e.target.value && setReportDate(e.target.value)}
-              />
+              <div className="date-quick">
+                <input
+                  type="date"
+                  value={reportDate}
+                  onChange={e => e.target.value && setReportDate(e.target.value)}
+                />
+                <button
+                  type="button"
+                  aria-pressed={reportDate === system.today}
+                  onClick={() => setReportDate(system.today)}
+                >
+                  Today
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={reportDate === yesterdayDate}
+                  onClick={() => setReportDate(yesterdayDate)}
+                >
+                  Yesterday
+                </button>
+              </div>
             </label>
           )}
           <label>
@@ -365,6 +388,7 @@ export function DailyPresencePage({ system, revision, refresh, timeline, onDisco
                   <th className="col-employee">Employee</th>
                   <th className="col-time">In</th>
                   <th className="col-time">Out</th>
+                  <th className="col-num">Count</th>
                   <th className="col-num">Gross</th>
                   <th className="col-num">Break</th>
                   <th className="col-num">Surplus</th>
@@ -373,7 +397,7 @@ export function DailyPresencePage({ system, revision, refresh, timeline, onDisco
                   <th>Working Hours</th>
                   <th>Attendance</th>
                   <th className="col-remarks">Remarks</th>
-                  <th>Punches</th>
+                  <th>Punch Status</th>
                   <th className="col-edit">Edit</th>
                 </tr>
               </thead>
@@ -403,11 +427,14 @@ export function DailyPresencePage({ system, revision, refresh, timeline, onDisco
                         blank(row.punch_out)
                       )}
                     </td>
-                    <td className={`col-num${isZero(row.gross_duration) ? ' is-zero' : ''}`}>{row.gross_duration}</td>
-                    <td className={`col-num${isZero(row.break_duration) ? ' is-zero' : ''}`}>{row.break_duration}</td>
-                    <td className={`col-num surplus${isZero(row.surplus) ? ' is-zero' : ''}`}>{row.surplus}</td>
-                    <td className={`col-num shortfall${isZero(row.shortfall) ? ' is-zero' : ''}`}>{row.shortfall}</td>
-                    <td className={`col-num net${isZero(row.net_duration) ? ' is-zero' : ''}`}>{row.net_duration}</td>
+                    <td className={`col-num${row.punch_count === 0 ? ' is-zero' : ''}`}>
+                      {row.punch_count > 0 ? row.punch_count : '—'}
+                    </td>
+                    <td className={`col-num${isZero(row.gross_duration) ? ' is-zero' : ''}`}>{blank(row.gross_duration)}</td>
+                    <td className={`col-num${isZero(row.break_duration) ? ' is-zero' : ''}`}>{blank(row.break_duration)}</td>
+                    <td className={`col-num surplus${isZero(row.surplus) ? ' is-zero' : ''}`}>{blank(row.surplus)}</td>
+                    <td className={`col-num shortfall${isZero(row.shortfall) ? ' is-zero' : ''}`}>{blank(row.shortfall)}</td>
+                    <td className={`col-num net${isZero(row.net_duration) ? ' is-zero' : ''}`}>{blank(row.net_duration)}</td>
                     <td>
                       {row.working_hour_status === '-' ? (
                         <span className="dash">—</span>
@@ -426,9 +453,13 @@ export function DailyPresencePage({ system, revision, refresh, timeline, onDisco
                       {row.remarks ? row.remarks : <span className="dash">—</span>}
                     </td>
                     <td>
-                      <span className={`punch-pill ${row.punch_status === 'Complete' ? 'complete' : 'incomplete'}`}>
-                        {row.punch_status}
-                      </span>
+                      {row.punch_status === '-' ? (
+                        <span className="dash">—</span>
+                      ) : (
+                        <span className={`punch-pill ${row.punch_status === 'Complete' ? 'complete' : 'incomplete'}`}>
+                          {row.punch_status}
+                        </span>
+                      )}
                     </td>
                     <td className="col-edit">
                       <button

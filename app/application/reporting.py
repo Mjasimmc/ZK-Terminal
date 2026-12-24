@@ -24,6 +24,7 @@ class HistoryFilter:
 
 class Reports(Protocol):
     def rows(self, criteria: HistoryFilter, devices: dict, limit: int) -> Iterator[dict]: ...
+    def history_counts(self, criteria: HistoryFilter) -> dict[str, int]: ...
     def totals(self, start: datetime, devices: dict) -> dict: ...
     def dashboard_activity(self, start: datetime, devices: dict) -> dict: ...
     def daily_presence(self, start: datetime, devices: dict) -> dict: ...
@@ -87,19 +88,64 @@ class Reporting:
             current_time=current_time,
         )
 
+    def _history_criteria(
+        self,
+        *,
+        start: date | None,
+        end: date | None,
+        device: str,
+        search: str,
+        department: str,
+        punch: int | None,
+        employee: str,
+        order: str,
+        live: bool,
+        after: datetime | None,
+        key: str,
+        export: bool,
+        all_dates: bool = False,
+    ) -> HistoryFilter:
+        if all_dates and start is None and end is None:
+            begin = finish = None
+        else:
+            first = start or datetime.now(self.timezone).date()
+            last = end or first
+            if first > last or last == date.max or first.year < 1900:
+                raise ValueError("Invalid date range")
+            apply_dates = (not live) or (start is not None) or (end is not None)
+            begin = datetime.combine(first, time.min, self.timezone) if apply_dates else None
+            finish = datetime.combine(last + timedelta(days=1), time.min, self.timezone) if apply_dates else None
+        return HistoryFilter(
+            begin,
+            finish,
+            device,
+            search.strip(),
+            department,
+            punch,
+            employee,
+            order == "asc",
+            live,
+            None if export else after,
+            key,
+        )
+
     def history(self, devices: dict, *, start: date | None, end: date | None,
                 device: str, search: str, department: str, punch: int | None, employee: str,
                 order: str, live: bool, after: datetime | None, key: str,
-                limit: int, export: bool) -> Iterator[dict]:
-        first = start or datetime.now(self.timezone).date()
-        last = end or first
-        if first > last or last == date.max or first.year < 1900:
-            raise ValueError("Invalid date range")
-        apply_dates = (not live) or (start is not None) or (end is not None)
-        criteria = HistoryFilter(
-            datetime.combine(first, time.min, self.timezone) if apply_dates else None,
-            datetime.combine(last + timedelta(days=1), time.min, self.timezone) if apply_dates else None,
-            device, search.strip(), department, punch, employee, order == "asc",
-            live, None if export else after, key,
+                limit: int, export: bool, all_dates: bool = False) -> Iterator[dict]:
+        criteria = self._history_criteria(
+            start=start, end=end, device=device, search=search, department=department,
+            punch=punch, employee=employee, order=order, live=live, after=after,
+            key=key, export=export, all_dates=all_dates,
         )
         return self.records.rows(criteria, devices, 0 if export else limit + 1)
+
+    def history_counts(self, *, start: date | None, end: date | None,
+                       device: str, search: str, department: str, punch: int | None, employee: str,
+                       order: str, live: bool, all_dates: bool = False) -> dict[str, int]:
+        criteria = self._history_criteria(
+            start=start, end=end, device=device, search=search, department=department,
+            punch=punch, employee=employee, order=order, live=live, after=None,
+            key="", export=True, all_dates=all_dates,
+        )
+        return self.records.history_counts(criteria)

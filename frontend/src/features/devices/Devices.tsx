@@ -352,6 +352,12 @@ export default function Devices({ system, revision, refresh, onDiscover }: Props
                 ['Last contact', stamp(d.communication)],
                 ['Last stored', stamp(d.last_sync?.finished)],
                 ['Records / capacity', `${d.info?.records ?? '—'} / ${d.info?.capacity || '—'}`],
+                [
+                  'Stored in DB',
+                  d.stored_punches != null
+                    ? `${d.stored_punches} punches · ${d.stored_employees ?? 0} employees`
+                    : '—',
+                ],
                 ['Direction', d.verified_direction ? 'Verified' : 'Unknown'],
               ].map(([label, value]) => (
                 <div key={label}>

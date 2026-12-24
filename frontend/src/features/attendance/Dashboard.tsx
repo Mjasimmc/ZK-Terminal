@@ -129,13 +129,6 @@ export function Dashboard({page,children,navigate:open,connected,system,error,re
     <div className="center">
       <div className="bottom-bar">
         <nav className="dock" aria-label="Main navigation">{navigation}</nav>
-        {page !== 'Live' && (
-          <button type="button" className="live-pill" onClick={() => navigate('Live')}>
-            <span className={connected ? '' : 'warn'} />
-            Live monitoring
-            <ChevronRight />
-          </button>
-        )}
       </div>
       <div className="console">
         <header><Fingerprint/><strong>Eezee Attendance</strong><small>{status}</small>
@@ -179,7 +172,7 @@ export function Dashboard({page,children,navigate:open,connected,system,error,re
           <small>{t?.people?'Direction verification required':t?'No punches today':'Direction unavailable'}</small>}
         <h3>Punches</h3>{chart(true)}{more('Overview','Attendance overview')}</section>
       <section className={`module${activeCard==='Devices and backup'?' card-activated':''}`}><h2><i><Database/></i>Local storage</h2>
-        <Stats items={[['MongoDB',system?.storage],['Pending',system?.pending],['Workers',system && (system.workers?'Running':'Stopped')],['Backup',system?.backup]]}/>
+        <Stats items={[['MongoDB',system?.storage],['Stored punches',a?.stored_punches],['Pending',system?.pending],['Workers',system && (system.workers?'Running':'Stopped')],['Backup',system?.backup]]}/>
         {more('Devices','Devices and backup')}</section>
     </div>
     <div className="wing right">
