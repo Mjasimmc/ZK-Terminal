@@ -16,7 +16,7 @@ from app.api.console import install_console
 from app.application.reporting import Reporting
 from app.bootstrap import _LocalOnlyMiddleware
 from app.config import Settings
-from app.domain import DailyNote, build_daily_report_row, summarize_punches
+from app.domain import DailyNote, build_daily_report_row, calendar_day_hours, summarize_punches
 from app.infrastructure.export import export_daily_report_xlsx
 from app.infrastructure.repository import Repository
 
@@ -157,7 +157,48 @@ class DailyReportDomainTests(TestCase):
         self.assertEqual(row_wfh["working_hour_status"], "Redmine")
         self.assertEqual(row_wfh["attendance_status"], "WFH")
         self.assertEqual(row_wfh["punch_status"], "-")
+        self.assertEqual(row_wfh["net_duration"], "8:00")
+        self.assertEqual(row_wfh["gross_duration"], "8:00")
         self.assertEqual(row_wfh["band"], "absent")
+
+    def test_calendar_day_hours_and_wfh_credit(self):
+        self.assertEqual(calendar_day_hours([], verified_direction=False), (None, ""))
+        self.assertEqual(
+            calendar_day_hours([], verified_direction=False, attendance_status="WFH"),
+            (480, "8:00"),
+        )
+        self.assertEqual(
+            calendar_day_hours(
+                [(_t(9, 45), 0), (_t(13, 0), 1), (_t(14, 1), 0), (_t(18, 58), 1)],
+                verified_direction=True,
+            ),
+            (8 * 60 + 12, "8:12"),
+        )
+        self.assertEqual(
+            calendar_day_hours(
+                [(_t(10, 0), 0), (_t(13, 0), 1)],
+                verified_direction=True,
+                attendance_status="WFH",
+            ),
+            (480, "8:00"),
+        )
+        self.assertEqual(
+            calendar_day_hours(
+                [(_t(9, 30), 0)],
+                verified_direction=True,
+                current_time=None,
+            ),
+            (None, ""),
+        )
+        self.assertEqual(
+            calendar_day_hours(
+                [(_t(9, 30), 0)],
+                verified_direction=True,
+                attendance_status="WFH",
+                current_time=None,
+            ),
+            (480, "8:00"),
+        )
 
         # Odd punch count or unpaired verified direction marks Incomplete
         odd = summarize_punches([(_t(8, 57), 0), (_t(13, 0), 1), (_t(18, 8), 1)], verified_direction=False)

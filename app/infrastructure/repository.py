@@ -12,7 +12,7 @@ from pymongo import UpdateOne
 from pymongo.errors import BulkWriteError, PyMongoError
 
 from app.application.reporting import HistoryFilter
-from app.domain import DailyNote, IdentityConflict, build_daily_report_row
+from app.domain import DailyNote, IdentityConflict, build_daily_report_row, calendar_day_hours
 from app.infrastructure.mongo import MongoRecords, prepare_indexes
 
 log = logging.getLogger(__name__)
@@ -295,8 +295,9 @@ class Repository:
         end: datetime,
         *,
         device: str = "",
+        employee: str = "",
     ) -> list[tuple[dict, datetime, dict | None]]:
-        """Load one day's punches after applying local timestamp adjustments."""
+        """Load a bounded interval of punches after applying local time adjustments."""
         projection = {
             "device_id": 1,
             "employee_code": 1,
@@ -306,6 +307,8 @@ class Repository:
         punch_query: dict = {"occurred_at": {"$gte": start, "$lt": end}}
         if device:
             punch_query["device_id"] = device
+        if employee:
+            punch_query["member"] = employee
 
         punch_docs = {
             doc["_id"]: doc
@@ -324,6 +327,8 @@ class Repository:
             extra_query: dict = {"_id": {"$in": list(moved_ids)}}
             if device:
                 extra_query["device_id"] = device
+            if employee:
+                extra_query["member"] = employee
             for doc in self.db.punches.find(extra_query, projection):
                 punch_docs[doc["_id"]] = doc
 
@@ -515,6 +520,57 @@ class Repository:
             "rows": present_rows + absent_rows,
         }
 
+    def attendance_calendar(
+        self,
+        start: datetime,
+        end: datetime,
+        employee: str,
+        devices: dict,
+        *,
+        current_time: datetime | None = None,
+    ) -> dict:
+        # A missing day is unclassified. Only a saved note can mark it absent.
+        days: dict[str, dict] = {}
+        day_punches: dict[str, list[tuple[datetime, int | None]]] = {}
+        day_verified: dict[str, bool] = {}
+
+        for doc, at, change in sorted(
+            self._effective_day_punches(start, end, employee=employee),
+            key=lambda item: (item[1], item[0]["_id"]),
+        ):
+            local = at.astimezone(start.tzinfo)
+            iso_date = local.date().isoformat()
+            day = days.setdefault(iso_date, {"punches": []})
+            verified = bool(devices.get(doc["device_id"], {}).get("verified_direction"))
+            day_verified[iso_date] = verified
+            day_punches.setdefault(iso_date, []).append((local, doc.get("raw_punch")))
+            day["punches"].append({
+                "time": local.strftime("%H:%M:%S"),
+                "direction": {0: "IN", 1: "OUT"}.get(doc.get("raw_punch")) if verified else None,
+                "corrected": change is not None,
+            })
+
+        query = {"member": employee, "date": {"$gte": start.date().isoformat(), "$lt": end.date().isoformat()}}
+        for note in self.db.daily_notes.find(query):
+            day = days.setdefault(note["date"], {"punches": []})
+            day["note"] = {key: note.get(key, "") for key in (
+                "attendance_status", "working_hour_status", "remarks", "permission_start", "permission_end"
+            )}
+
+        now = current_time or datetime.now(start.tzinfo)
+        for iso_date, day in days.items():
+            att_status = day.get("note", {}).get("attendance_status", "")
+            total_minutes, total_hours = calendar_day_hours(
+                day_punches.get(iso_date, ()),
+                verified_direction=day_verified.get(iso_date, False),
+                attendance_status=att_status,
+                current_time=now,
+            )
+            if total_hours:
+                day["total_minutes"] = total_minutes
+                day["total_hours"] = total_hours
+        return days
+
     def save_daily_note(
         self,
         report_date: str,
@@ -522,6 +578,8 @@ class Repository:
         attendance_status: str,
         working_hour_status: str,
         remarks: str,
+        permission_start: str = "",
+        permission_end: str = "",
     ) -> int:
         with self.write_lock:
             exists = (
@@ -540,6 +598,8 @@ class Repository:
                         "attendance_status": attendance_status,
                         "working_hour_status": working_hour_status,
                         "remarks": remarks,
+                        "permission_start": permission_start,
+                        "permission_end": permission_end,
                         "updated_at": datetime.now(UTC),
                     }
                 },
@@ -603,6 +663,8 @@ class Repository:
                 attendance_status=note_doc.get("attendance_status", ""),
                 working_hour_status=note_doc.get("working_hour_status", ""),
                 remarks=note_doc.get("remarks", ""),
+                permission_start=note_doc.get("permission_start", ""),
+                permission_end=note_doc.get("permission_end", ""),
             )
 
         rows = []

@@ -78,7 +78,7 @@ def main() -> int:
     from app.bootstrap import create_app
 
     configure_logging(settings)
-    print(f"Eezee dashboard {settings.origin}", flush=True)
+    print(f"Eezee Attendance Monitoring System {settings.origin}", flush=True)
     app = create_app(settings=settings)
     uvicorn_log = logging.getLogger("uvicorn.error")
 
@@ -104,7 +104,7 @@ def main() -> int:
         for sock in sockets:
             host_addr, port_num = sock.getsockname()[:2]
             if host_addr != HOST:
-                print(f"Eezee LAN dashboard http://{host_addr}:{port_num}", flush=True)
+                print(f"Eezee Attendance Monitoring System (LAN) http://{host_addr}:{port_num}", flush=True)
             uvicorn_log.info("Uvicorn running on http://%s:%d (Press CTRL+C to quit)", host_addr, port_num)
 
     class _ManagedServer(uvicorn.Server):

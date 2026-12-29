@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.application.attendance import correct_time
 
@@ -66,9 +66,20 @@ class Correction(Form):
 class DailyNoteForm(Form):
     date: date
     member: str = Field(min_length=1, max_length=160)
-    attendance_status: Literal["Present", "Permission", "Half Present", "Leave", "WFH", "Absent"]
+    attendance_status: Literal["Present", "Permission", "Half Present", "Leave", "WFH", "Absent", "Holiday"]
     working_hour_status: str = Field(default="", max_length=60)
     remarks: str = Field(default="", max_length=300)
+    permission_start: str = Field(default="", pattern=r"^(?:([01]\d|2[0-3]):[0-5]\d)?$")
+    permission_end: str = Field(default="", pattern=r"^(?:([01]\d|2[0-3]):[0-5]\d)?$")
+
+    @model_validator(mode="after")
+    def validate_permission(self):
+        if self.attendance_status == "Permission":
+            if not self.permission_start or self.permission_end <= self.permission_start:
+                raise ValueError("Enter a start time and a later end time for permission.")
+        elif self.permission_start or self.permission_end:
+            raise ValueError("Only a permission can have a time range.")
+        return self
 
 
 def install_console(api: FastAPI, config):
@@ -138,6 +149,13 @@ def install_console(api: FastAPI, config):
     def today_presence():
         return api.state.reporting.presence(monitor().devices())
 
+    @api.get("/api/attendance-calendar")
+    def attendance_calendar(month: date, employee: str = Query(min_length=1, max_length=160)):
+        try:
+            return api.state.reporting.attendance_calendar(monitor().devices(), month, employee)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+
     @api.get("/api/daily-report")
     def daily_report(
         report_date: date | None = Query(None, alias="date"),
@@ -168,6 +186,8 @@ def install_console(api: FastAPI, config):
             form.attendance_status,
             form.working_hour_status,
             form.remarks,
+            form.permission_start,
+            form.permission_end,
         )
         if not matched:
             raise HTTPException(404, "Employee not found")
@@ -218,7 +238,7 @@ def install_console(api: FastAPI, config):
     @api.get("/api/history")
     def history(start: date | None = None, end: date | None = None, device: str = "",
                 search: str = Query("", max_length=80), department: str = Query("", max_length=80),
-                employee: str = Query("", max_length=100), punch: int | None = None,
+                employee: str = Query("", max_length=160), punch: int | None = None,
                 order: Literal["asc", "desc"] = "desc", live: bool = False, all_dates: bool = False,
                 after: AwareDatetime | None = None, key: str = Query("", pattern="^([a-f0-9]{64})?$"),
                 limit: int = Query(50, ge=1, le=100), export: Literal["csv", "xlsx"] | None = None):

@@ -1,23 +1,72 @@
-import { useState } from 'react'
-import { Download, Inbox } from 'lucide-react'
-import type { Filter, Props, Punch } from '../../shared/contracts'
+import { useEffect, useState } from 'react'
+import { CalendarDays, Download, Inbox, List } from 'lucide-react'
+import type { Filter, Props, Punch, PresenceResponse } from '../../shared/contracts'
 import { stamp } from '../../shared/time'
 import { apiPath } from '../../services/http'
 import { useQuery, useSearch } from '../../services/useQuery'
 import { ReviewModal } from './ReviewModal'
+import { MonthCalendar } from './MonthCalendar'
+import { monthOffset } from './calendar'
 
 type Page = { rows: Punch[]; more: boolean; total?: number; stored_total?: number }
 
-export function History({
+type HistoryProps = Props & { filter: Filter }
+
+export function History({system, revision, refresh, filter}: HistoryProps) {
+  const [calendar, setCalendar] = useState(!filter.records)
+  const [month, setMonth] = useState(system.today.slice(0, 7) + '-01')
+  const [employee, setEmployee] = useState(filter.employee)
+  const [all, setAll] = useState(!!filter.records)
+  const roster = useQuery<PresenceResponse>('today-presence', revision)
+  const people = roster.value?.rows ?? []
+  const first = people[0]?.id
+  // Live punches reorder the roster. Only use its first entry for the initial selection.
+  useEffect(() => {
+    if (!employee && first) setEmployee(first)
+  }, [employee, first])
+  const selected = people.find(person => person.id === employee)
+  const name = selected?.name || selected?.code || filter.label || employee?.split(':').at(-1) || ''
+  const through = new Date(Date.parse(monthOffset(month, 1)) - 86400000).toISOString().slice(0, 10)
+  const select = (id: string) => { setEmployee(id); setAll(false) }
+
+  return <div className="attendance-history">
+    <div className="history-heading">
+      <h1>Attendance History</h1>
+      <div className="history-switch" role="group" aria-label="History view">
+        <button aria-pressed={calendar} onClick={() => setCalendar(true)}><CalendarDays/>Calendar</button>
+        <button aria-pressed={!calendar} onClick={() => setCalendar(false)}><List/>Records</button>
+      </div>
+    </div>
+    {calendar ? <>
+      {roster.error && <p role="alert" className="warning">{roster.error}</p>}
+      <MonthCalendar {...{system, revision, refresh, month, setMonth, people, name, select}}
+        employee={employee || ''} loading={!roster.value && roster.busy}/>
+    </> : null}
+    <div hidden={calendar}>
+      <Records key={(all ? 'all' : employee) + month} {...{system, revision, refresh, month, through}}
+        active={!calendar}
+        filter={all ? {} : {employee, label: name}}
+        timeline={next => {
+          if (next.employee) { select(next.employee); setCalendar(true) }
+          else setAll(true)
+        }}/>
+    </div>
+  </div>
+}
+
+function Records({
   system,
   revision,
   refresh,
   filter,
   timeline,
-}: Props & { filter: Filter; timeline: (filter: Filter) => void }) {
+  month,
+  through,
+  active,
+}: HistoryProps & { active: boolean; month: string; through: string; timeline: (filter: Filter) => void }) {
   const [params, setParams] = useState({
-    start: system.today,
-    end: system.today,
+    start: month,
+    end: through,
     device: '',
     department: '',
     order: 'desc',
@@ -45,7 +94,7 @@ export function History({
   if (filter.employee) query.set('employee', filter.employee)
   const base = 'history?' + query
   const path = base + '&limit=50' + (stack.at(-1) || '')
-  const { value: data, busy, error } = useQuery<Page>(path, revision)
+  const { value: data, busy, error } = useQuery<Page>(path, revision, active)
   const change = (key: string, value: string) => {
     if (key === 'start' || key === 'end') setAllDates(false)
     setParams(p => ({ ...p, [key]: value }))
@@ -57,17 +106,17 @@ export function History({
     <section className="panel history">
       <div className="row">
         <div>
-          <h2>{filter.label ? `${filter.label} · Attendance Records` : 'Attendance Audit Log'}</h2>
+          <h2>{filter.label || 'All employees'} · Punch records</h2>
           {data?.total != null && (
             <small>
-              {data.rows.length} shown of {data.total} matching · {data.stored_total ?? 0} total stored in DB
+              {data.rows.length} shown of {data.total} matching
             </small>
           )}
         </div>
         <div className="tools">
           <button
             type="button"
-            className={allDates ? 'plain' : ''}
+            className={!allDates && params.start === system.today && params.end === system.today ? '' : 'plain'}
             onClick={() => {
               setAllDates(false)
               setParams(p => ({ ...p, start: system.today, end: system.today }))
@@ -109,7 +158,7 @@ export function History({
           Through
           <input type="date" value={allDates ? '' : params.end} onChange={e => change('end', e.target.value)} />
         </label>
-        <label>
+        {!filter.employee && <label>
           Employee
           <input
             placeholder="Name or ID"
@@ -119,7 +168,7 @@ export function History({
               setStack([])
             }}
           />
-        </label>
+        </label>}
         <label>
           Department
           <input
@@ -221,7 +270,7 @@ export function History({
 
       <div className="row pager">
         <small>
-          Page {stack.length + 1} · {data?.total ?? 0} matching · {data?.stored_total ?? 0} stored in DB · {system.timezone}
+          Page {stack.length + 1} · {data?.total ?? 0} matching · {system.timezone}
         </small>
         <div className="tools">
           <button

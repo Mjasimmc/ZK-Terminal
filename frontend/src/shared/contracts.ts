@@ -42,6 +42,7 @@ export type DailyReportRow = {
   punch_status: 'Complete' | 'Incomplete' | '-'; is_in: boolean; missed_out: boolean
   band: 'meets' | 'needs_attention' | 'exceeds' | 'missed_out' | 'absent'
   punch_count: number; working_hour_override: string
+  permission_start: string; permission_end: string
 }
 export type DailyReportResponse = {
   date: string; display_date: string; as_of: string | null
@@ -60,5 +61,5 @@ export type RegisteredDevice = Device & {
   stored_employees?: number; stored_punches?: number
 }
 
-export type Filter = {employee?: string; label?: string}
+export type Filter = {employee?: string; label?: string; records?: boolean}
 export type Props = {system: System; revision: number; refresh: () => void}

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { CheckCircle2, X } from 'lucide-react'
 import type { DailyReportRow } from '../../shared/contracts'
-import { saveDailyNote, type DailyNotePayload } from './corrections'
+import { attendanceStatuses, saveDailyNote, type DailyNotePayload } from './corrections'
+import { PermissionRange } from './PermissionRange'
 
 type Props = {
   row: DailyReportRow | null
@@ -9,21 +10,14 @@ type Props = {
   onSaved: () => void
 }
 
-const ATTENDANCE_STATUSES: DailyNotePayload['attendance_status'][] = [
-  'Present',
-  'Permission',
-  'Half Present',
-  'Leave',
-  'WFH',
-  'Absent',
-]
-
 export function DailyNoteModal({ row, onClose, onSaved }: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const [attendanceStatus, setAttendanceStatus] =
     useState<DailyNotePayload['attendance_status']>('Present')
   const [workingHourStatus, setWorkingHourStatus] = useState('')
   const [remarks, setRemarks] = useState('')
+  const [start, setStart] = useState('')
+  const [end, setEnd] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
 
@@ -39,7 +33,7 @@ export function DailyNoteModal({ row, onClose, onSaved }: Props) {
 
   useEffect(() => {
     if (!row) return
-    const current = ATTENDANCE_STATUSES.includes(
+    const current = attendanceStatuses.includes(
       row.attendance_status as DailyNotePayload['attendance_status']
     )
       ? (row.attendance_status as DailyNotePayload['attendance_status'])
@@ -47,6 +41,8 @@ export function DailyNoteModal({ row, onClose, onSaved }: Props) {
     setAttendanceStatus(current)
     setWorkingHourStatus(row.working_hour_override || '')
     setRemarks(row.remarks || '')
+    setStart(row.permission_start || '')
+    setEnd(row.permission_end || '')
     setError('')
     setSubmitting(false)
   }, [row])
@@ -65,6 +61,8 @@ export function DailyNoteModal({ row, onClose, onSaved }: Props) {
         attendance_status: attendanceStatus,
         working_hour_status: workingHourStatus.trim(),
         remarks: remarks.trim(),
+        permission_start: attendanceStatus === 'Permission' ? start : '',
+        permission_end: attendanceStatus === 'Permission' ? end : '',
       })
       onSaved()
     } catch (err) {
@@ -136,7 +134,7 @@ export function DailyNoteModal({ row, onClose, onSaved }: Props) {
                 setAttendanceStatus(e.target.value as DailyNotePayload['attendance_status'])
               }
             >
-              {ATTENDANCE_STATUSES.map(status => (
+              {attendanceStatuses.map(status => (
                 <option key={status} value={status}>
                   {status}
                 </option>
@@ -152,12 +150,18 @@ export function DailyNoteModal({ row, onClose, onSaved }: Props) {
               maxLength={60}
             />
           </label>
+          {attendanceStatus === 'WFH' && (
+            <small className="full-span wfh-hint">
+              Work from home automatically adds 8:00 hours for this day.
+            </small>
+          )}
+          {attendanceStatus === 'Permission' && <PermissionRange {...{start, end, setStart, setEnd}}/>}
           <label className="full-span">
-            Remarks
+            {attendanceStatus === 'Permission' || attendanceStatus === 'Leave' ? 'Reason' : 'Remarks'}
             <input
               value={remarks}
               onChange={e => setRemarks(e.target.value)}
-              placeholder="e.g. Permission - 1 hour Evening, CL - 1st Half"
+              placeholder="Add a note for this day"
               maxLength={300}
             />
           </label>

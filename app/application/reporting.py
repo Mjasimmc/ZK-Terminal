@@ -28,6 +28,7 @@ class Reports(Protocol):
     def totals(self, start: datetime, devices: dict) -> dict: ...
     def dashboard_activity(self, start: datetime, devices: dict) -> dict: ...
     def daily_presence(self, start: datetime, devices: dict) -> dict: ...
+    def attendance_calendar(self, start: datetime, end: datetime, employee: str, devices: dict) -> dict: ...
     def daily_report(
         self,
         start: datetime,
@@ -59,6 +60,18 @@ class Reporting:
     def presence(self, devices: dict) -> dict:
         day = datetime.now(self.timezone).date()
         return self.records.daily_presence(datetime.combine(day, time.min, self.timezone), devices)
+
+    def attendance_calendar(self, devices: dict, month: date, employee: str) -> dict:
+        if month.year < 1900 or month.year >= 9999:
+            raise ValueError("Invalid calendar month")
+        first = month.replace(day=1)
+        following = (first + timedelta(days=31)).replace(day=1)
+        return self.records.attendance_calendar(
+            datetime.combine(first, time.min, self.timezone),
+            datetime.combine(following, time.min, self.timezone),
+            employee,
+            devices,
+        )
 
     def daily_report(
         self,

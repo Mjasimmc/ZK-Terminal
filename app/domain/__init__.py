@@ -6,7 +6,9 @@ from app.domain.daily_report import (
     DailyNote,
     MAX_EXPECTED_MINUTES,
     MIN_EXPECTED_MINUTES,
+    WFH_DEFAULT_MINUTES,
     build_daily_report_row,
+    calendar_day_hours,
     format_duration,
     summarize_punches,
 )
@@ -19,7 +21,9 @@ __all__ = [
     "MAX_EXPECTED_MINUTES",
     "MIN_EXPECTED_MINUTES",
     "OriginalPunch",
+    "WFH_DEFAULT_MINUTES",
     "build_daily_report_row",
+    "calendar_day_hours",
     "format_duration",
     "summarize_punches",
 ]

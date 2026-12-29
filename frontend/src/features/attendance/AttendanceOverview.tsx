@@ -14,13 +14,14 @@ const Employees = lazy(() => import('../employees/Employees'))
 export function AttendanceOverview() {
   const { revision, connected, refresh } = useEvents()
   const { value: system, error } = useQuery<System>('system', revision)
-  const [page, setPage] = useState<Page>('Home')
+  const [page, setPage] = useState<Page>('History')
   const [filter, setFilter] = useState<Filter>({})
 
   function navigate(name: Page, nextFilter: Filter = {}) {
     setFilter(nextFilter)
     setPage(name)
-    window.scrollTo(0, 0)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+    document.querySelector('.app-content')?.scrollTo({ top: 0, behavior: 'smooth' })
   }
   const timeline = (f: Filter) => navigate('History', f)
 
@@ -48,12 +49,11 @@ export function AttendanceOverview() {
           )}
           {page === 'History' && (
             <History
-              key={filter.employee || 'all'}
+              key={filter.records ? 'records' : filter.employee || 'all'}
               system={system}
               revision={revision}
               filter={filter}
               refresh={refresh}
-              timeline={timeline}
             />
           )}
           {page === 'Employees' && (

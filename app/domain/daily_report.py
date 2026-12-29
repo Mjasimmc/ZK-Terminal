@@ -7,6 +7,7 @@ from typing import Literal
 
 MIN_EXPECTED_MINUTES = 7 * 60 + 45  # 7:45
 MAX_EXPECTED_MINUTES = 8 * 60 + 15  # 8:15
+WFH_DEFAULT_MINUTES = 8 * 60  # 8:00
 
 Band = Literal["meets", "needs_attention", "exceeds", "missed_out", "absent"]
 PunchStatus = Literal["Complete", "Incomplete", "-"]
@@ -16,6 +17,7 @@ ALLOWED_ATTENDANCE_STATUSES = (
     "Permission",
     "Half Present",
     "Leave",
+    "Holiday",
     "WFH",
     "Absent",
 )
@@ -37,6 +39,8 @@ class DailyNote:
     attendance_status: str = ""
     working_hour_status: str = ""
     remarks: str = ""
+    permission_start: str = ""
+    permission_end: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,11 +201,18 @@ def build_daily_report_row(
     if not punches:
         band: Band = "absent"
         default_wh_status = "-"
-        gross_text = "-"
-        break_text = "-"
-        surplus_text = "-"
-        shortfall_text = "-"
-        net_text = "-"
+        if note and note.attendance_status.strip() == "WFH":
+            gross_text = format_duration(WFH_DEFAULT_MINUTES)
+            break_text = format_duration(0)
+            surplus_text = format_duration(0)
+            shortfall_text = format_duration(0)
+            net_text = format_duration(WFH_DEFAULT_MINUTES)
+        else:
+            gross_text = "-"
+            break_text = "-"
+            surplus_text = "-"
+            shortfall_text = "-"
+            net_text = "-"
     elif missed_out:
         band = "missed_out"
         default_wh_status = "-"
@@ -269,6 +280,8 @@ def build_daily_report_row(
         "working_hour_status": wh_status,
         "attendance_status": att_status,
         "remarks": remarks,
+        "permission_start": note.permission_start if note else "",
+        "permission_end": note.permission_end if note else "",
         "punch_status": metrics.punch_status,
         "is_in": effective_is_in,
         "missed_out": missed_out,
@@ -276,3 +289,33 @@ def build_daily_report_row(
         "punch_count": len(punches),
         "working_hour_override": wh_override,
     }
+
+
+def calendar_day_hours(
+    punches: Sequence[tuple[datetime, int | None]],
+    *,
+    verified_direction: bool,
+    attendance_status: str = "",
+    current_time: datetime | None = None,
+) -> tuple[int | None, str]:
+    """Return (net_minutes, H:MM) for a calendar day, crediting 8:00 for WFH."""
+    status = attendance_status.strip()
+    if not punches:
+        if status == "WFH":
+            return WFH_DEFAULT_MINUTES, format_duration(WFH_DEFAULT_MINUTES)
+        return None, ""
+
+    metrics = summarize_punches(
+        punches,
+        verified_direction=verified_direction,
+        current_time=current_time,
+    )
+    is_live_today = current_time is not None and current_time.date() == punches[0][0].date()
+    missed_out = metrics.is_in and not is_live_today
+    if missed_out:
+        if status == "WFH":
+            return WFH_DEFAULT_MINUTES, format_duration(WFH_DEFAULT_MINUTES)
+        return None, ""
+
+    total_minutes = max(metrics.net_minutes, WFH_DEFAULT_MINUTES) if status == "WFH" else metrics.net_minutes
+    return total_minutes, format_duration(total_minutes)
